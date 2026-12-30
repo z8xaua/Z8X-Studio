@@ -1,0 +1,93 @@
+name: Build Z8X APK
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare Android SDK
+        run: |
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          chmod +x gradlew
+      - name: Test animations, local server and updates
+        run: ./gradlew --stacktrace :app:testDebugUnitTest
+      - name: Build and verify APK
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.Z8X_KEYSTORE_BASE64 }}
+          Z8X_STORE_PASSWORD: ${{ secrets.Z8X_STORE_PASSWORD }}
+          Z8X_KEY_ALIAS: ${{ secrets.Z8X_KEY_ALIAS }}
+          Z8X_KEY_PASSWORD: ${{ secrets.Z8X_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ -n "$KEYSTORE_BASE64$Z8X_STORE_PASSWORD$Z8X_KEY_ALIAS$Z8X_KEY_PASSWORD" ]]; then
+            : "${KEYSTORE_BASE64:?Missing Z8X_KEYSTORE_BASE64}"
+            : "${Z8X_STORE_PASSWORD:?Missing Z8X_STORE_PASSWORD}"
+            : "${Z8X_KEY_ALIAS:?Missing Z8X_KEY_ALIAS}"
+            : "${Z8X_KEY_PASSWORD:?Missing Z8X_KEY_PASSWORD}"
+            export Z8X_KEYSTORE_FILE="$RUNNER_TEMP/z8x.jks"
+            trap 'rm -f "$Z8X_KEYSTORE_FILE"' EXIT
+            umask 077
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$Z8X_KEYSTORE_FILE"
+            unset KEYSTORE_BASE64
+            ./gradlew --no-daemon --stacktrace :app:assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk Z8X.apk
+            echo 'Signed release APK' >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            echo '::error::Configure all four signing secrets before tagging a release.'
+            exit 1
+          else
+            ./gradlew --stacktrace :app:assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk Z8X.apk
+            echo 'Debug APK. Configure signing secrets for updatable builds.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          "$sdk/apksigner" verify --verbose --print-certs Z8X.apk
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version=$(jq -er '.elements[0].versionName' app/build/outputs/apk/release/output-metadata.json)
+            if [[ ! "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ || "$GITHUB_REF_NAME" != "v$version" ]]; then
+              echo '::error::Tag must match the versionName, for example v1.0.0.'
+              exit 1
+            fi
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Z8X
+          path: Z8X.apk
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: apk
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Z8X
+      - name: Publish signed APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" Z8X.apk --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "Z8X $GITHUB_REF_NAME" --generate-notes

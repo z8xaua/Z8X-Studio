@@ -1,0 +1,242 @@
+package dev.z8x.animator
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.NotificationManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.FrameLayout
+import android.widget.ProgressBar
+import android.widget.Toast
+import android.view.Gravity
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+
+class MainActivity : Activity() {
+    private lateinit var documents: Documents
+    private lateinit var editor: Editor
+    private lateinit var updater: Updater
+    private var resumed = false
+    private var serverDialog: AlertDialog? = null
+    private val serverIntent get() = Intent(this, McpService::class.java)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        documents = Documents(this, savedInstanceState, ::message)
+        updater = Updater(this)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val root = FrameLayout(this)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            insets
+        }
+        root.addView(ProgressBar(this), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+        setContentView(root)
+        documents.restore { clip ->
+            editor = Editor(this, clip, documents::autosave, ::menu, ::export)
+            root.removeAllViews()
+            root.addView(editor.view)
+            if (resumed) editor.onResume()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        documents.saveState(outState)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        if (::editor.isInitialized) editor.onResume()
+        updater.onResume()
+        updater.check(manual = false)
+    }
+
+    override fun onPause() {
+        resumed = false
+        updater.onPause()
+        if (::editor.isInitialized) editor.onPause()
+        super.onPause()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        McpService.onStateChange = { _, error ->
+            updateServerDialog()
+            if (error != null) message(error)
+        }
+        updateServerDialog()
+    }
+
+    override fun onStop() {
+        McpService.onStateChange = null
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        serverDialog?.dismiss()
+        updater.onDestroy()
+        super.onDestroy()
+    }
+
+    private fun message(text: String) = Toast.makeText(this, text.take(260), Toast.LENGTH_LONG).show()
+
+    private fun choices(title: String, labels: List<String>, action: (Int) -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setItems(labels.toTypedArray()) { _, index -> action(index) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun menu() {
+        val status = when (McpService.state) {
+            McpService.State.OFF -> "Off"
+            McpService.State.STARTING -> "Starting"
+            McpService.State.RUNNING -> "On"
+        }
+        choices("Z8X   •   ${BuildConfig.VERSION_NAME}", listOf(
+            "New animation", "Open JSON…", "Open from library", "Save to library",
+            "MCP server   •   $status", "Connect to local server", "Check for updates",
+        )) { index ->
+            when (index) {
+                0 -> choosePreset()
+                1 -> documents.importJson()
+                2 -> browse()
+                3 -> save()
+                4 -> serverSettings()
+                5 -> connect()
+                6 -> updater.check(manual = true)
+            }
+        }
+    }
+
+    private fun choosePreset() {
+        val rigs = listOf("R15", "R6")
+        choices("Choose rig", rigs) { index ->
+            val rig = rigs[index]
+            choices("New $rig animation", listOf("Blank") + presets.values) { option ->
+                if (option == 0) open(Clip("Untitled $rig", rig))
+                else documents.background({ preset(rig, presets.keys.elementAt(option - 1)) }, ::open)
+            }
+        }
+    }
+
+    private fun open(clip: Clip) {
+        if (editor.clip == clip) return
+        AlertDialog.Builder(this).setTitle("Open ${clip.name}?")
+            .setMessage("This replaces your autosaved draft, ${editor.clip.name}. Save it to the library first to keep a copy.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Open") { _, _ -> editor.open(clip) }.show()
+    }
+
+    private fun export() {
+        val clip = editor.clip
+        choices("Export ${clip.name}", listOf("Luau script", "ZIP with Luau script", "Editable JSON")) { index ->
+            val format = listOf(Format.LUAU, Format.ZIP, Format.JSON)[index]
+            if (format != Format.JSON && clip.frames.isEmpty()) message("Add a keyframe first.")
+            else documents.export(clip, format)
+        }
+    }
+
+    @Deprecated("Platform document picker callback")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        documents.result(requestCode, if (resultCode == RESULT_OK) data?.data else null, ::open)
+    }
+
+    private fun connect() {
+        val client = BridgeClient()
+        documents.background(client::connect) { version ->
+            choices("MCP   •   $version", listOf("Load sequence", "Send current draft")) {
+                if (it == 0) browse(client) else save(client)
+            }
+        }
+    }
+
+    private fun browse(client: BridgeClient? = null) {
+        documents.background({ client?.list() ?: documents.library.list() }) { clips ->
+            if (clips.isEmpty()) message("No saved animations yet.")
+            else choices(if (client == null) "Z8X library" else "Local server",
+                clips.map { "${it.name}   •   ${it.rig}   •   ${it.keyframeCount} keys" }) { index ->
+                val name = clips[index].name
+                documents.background({ client?.load(name) ?: documents.library.load(name) }, ::open)
+            }
+        }
+    }
+
+    private fun save(client: BridgeClient? = null) {
+        val clip = editor.clip
+        fun write(replace: Boolean) {
+            documents.background({
+                if (client != null) client.save(clip, replace) else documents.library.save(clip, replace)
+            }) { message("Saved ${clip.name}") }
+        }
+        documents.background({ client?.list() ?: documents.library.list() }) { clips ->
+            if (clips.none { it.name == clip.name }) write(false)
+            else AlertDialog.Builder(this).setTitle("Replace ${clip.name}?")
+                .setMessage("The saved version will be overwritten with this draft.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Replace") { _, _ -> write(true) }.show()
+        }
+    }
+
+    private fun serverSettings() {
+        serverDialog = AlertDialog.Builder(this).setTitle("Z8X MCP server")
+            .setMessage("${McpService.ENDPOINT}\n\nWhile enabled, other apps on this device can read and edit the Z8X library. Your draft stays private. Use Save to library to share it.")
+            .setNegativeButton("Done", null).setPositiveButton("Enable", null)
+            .setOnDismissListener { serverDialog = null }.show()
+        updateServerDialog()
+    }
+
+    private fun updateServerDialog() {
+        val button = serverDialog?.getButton(AlertDialog.BUTTON_POSITIVE) ?: return
+        val running = McpService.state != McpService.State.OFF
+        button.text = if (running) "Stop server" else "Enable server"
+        button.setOnClickListener {
+            if (running) stopService(serverIntent) else enableServer()
+        }
+    }
+
+    private fun enableServer() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATIONS)
+            return
+        }
+        val manager = getSystemService(NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled() ||
+            manager.getNotificationChannel(McpService.CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) {
+            notificationSettings()
+            return
+        }
+        runCatching { startForegroundService(serverIntent) }
+            .onFailure { message("Could not start the server. " + it.message.orEmpty()) }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == NOTIFICATIONS) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) enableServer()
+            else notificationSettings()
+        }
+    }
+
+    private fun notificationSettings() {
+        AlertDialog.Builder(this).setTitle("Server notification required")
+            .setMessage("Allow Z8X notifications to see when the server is running and stop it from the notification. Then tap Enable server again.")
+            .setNegativeButton("Cancel", null).setPositiveButton("Settings") { _, _ ->
+                runCatching { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) }
+                    .onFailure { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName"))) }
+            }.show()
+    }
+
+    private companion object { const val NOTIFICATIONS = 23 }
+}

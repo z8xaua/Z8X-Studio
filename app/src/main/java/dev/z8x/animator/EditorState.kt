@@ -1,0 +1,96 @@
+package dev.z8x.animator
+
+import java.util.ArrayDeque
+import kotlin.math.abs
+
+/** Keep undo entries per gesture, sharing immutable frames across edits. */
+internal class EditorState(initial: Clip) {
+    private data class Revision(val clip: Clip, val time: Double)
+    private val past = ArrayDeque<Revision>()
+    private val future = ArrayDeque<Revision>()
+    val canUndo get() = past.isNotEmpty()
+    val canRedo get() = future.isNotEmpty()
+    var clip = initial
+        private set
+    var time = 0.0
+        private set
+    val frame get() = clip.frames.getOrNull(clip.keyIndex(time))
+
+    fun seek(seconds: Double) {
+        time = seconds.coerceIn(0.0, clip.duration)
+    }
+
+    fun step(forward: Boolean) {
+        val i = clip.keyIndex(time)
+        val next = if (i >= 0) i + 1 else -i - 1
+        val previous = if (i >= 0) i - 1 else -i - 2
+        seek(if (forward) clip.frames.getOrNull(next)?.time ?: clip.duration
+            else clip.frames.getOrNull(previous)?.time ?: 0.0)
+    }
+
+    fun open(newClip: Clip) {
+        past.clear()
+        future.clear()
+        clip = newClip
+        time = 0.0
+    }
+
+    fun commit(newClip: Clip, cursor: Double = time) {
+        if (newClip != clip) {
+            past.addLast(Revision(clip, time))
+            if (past.size > 64) past.removeFirst()
+            future.clear()
+            clip = newClip
+        }
+        seek(cursor)
+    }
+
+    fun undo() = restore(past, future)
+    fun redo() = restore(future, past)
+
+    private fun restore(source: ArrayDeque<Revision>, destination: ArrayDeque<Revision>) {
+        val revision = source.pollLast() ?: return
+        destination.addLast(Revision(clip, time))
+        clip = revision.clip
+        time = revision.time
+    }
+
+    /** Insert a sparse joint at the cursor, keeping its interpolated translation. */
+    fun rotated(joint: String, rotation: Vec): Clip {
+        val pose = (clip.sample(time)[joint] ?: Pose()).copy(rotation = rotation)
+        val old = frame
+        val poses = old?.poses.orEmpty() + (joint to pose)
+        return clip.withKey(old?.copy(poses = poses) ?: Key(time, poses), old)
+    }
+
+    fun suggestedTime(): Double {
+        if (frame == null) return time
+        val next = clip.frames.getOrNull(clip.keyIndex(time) + 1)
+        return if (next == null) (time + 0.25).coerceAtMost(3600.0) else (time + next.time) / 2
+    }
+}
+
+internal fun Clip.keyIndex(time: Double) = frames.binarySearchBy(microseconds(time)) { microseconds(it.time) }
+
+internal fun Clip.snap(seconds: Double, tolerance: Double): Double {
+    val i = keyIndex(seconds)
+    if (i >= 0) return frames[i].time
+    val closest = listOfNotNull(frames.getOrNull(-i - 1), frames.getOrNull(-i - 2))
+        .minByOrNull { abs(it.time - seconds) }
+    return if (closest != null && abs(closest.time - seconds) <= tolerance) closest.time else seconds
+}
+
+internal fun Clip.sampledKey(time: Double) = Key(time, sample(time).ifEmpty {
+    joints(rig).associateWith { Pose() }
+})
+
+internal fun Clip.withKey(key: Key, previous: Key? = null): Clip {
+    require(key.time in 0.0..3600.0) { "Choose a time between 0 and 3600 seconds." }
+    val normalized = key.copy(time = microseconds(key.time) / 1e6)
+    val frames = this.frames.toMutableList()
+    if (previous != null) require(frames.remove(previous)) { "Select a keyframe to edit." }
+    val index = frames.binarySearchBy(microseconds(normalized.time)) { microseconds(it.time) }
+    require(index < 0) { "A keyframe already exists at this time." }
+    frames.add(-index - 1, normalized)
+    return copy(frames = frames)
+}

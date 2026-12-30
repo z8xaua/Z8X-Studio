@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">Z8X</string>
+    <color name="launcher_background">#121215</color>
+    <style name="Theme.Z8X" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0C1220</item>
+        <item name="android:navigationBarColor">#0C1220</item>
+        <item name="android:statusBarColor">#0C1220</item>
+        <item name="android:colorAccent">#38D6FF</item>
+        <item name="android:colorPrimary">#142034</item>
+        <item name="android:colorBackground">#0C1220</item>
+        <item name="android:alertDialogTheme">@style/Z8XDialog</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="Z8XDialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#38D6FF</item>
+        <item name="android:colorBackground">#152136</item>
+    </style>
+</resources>
