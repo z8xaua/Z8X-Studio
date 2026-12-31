@@ -11,7 +11,9 @@ import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import java.io.File
 import java.net.BindException
+import kotlin.concurrent.thread
 import java.util.concurrent.Executors
 
 /** This process hosts one opt-in listener. A restart never enables it silently. */
@@ -20,6 +22,9 @@ class McpService : Service() {
 
     companion object {
         const val ENDPOINT = "http://127.0.0.1:8765/mcp"
+        const val PUBLIC = "dev.z8x.animator.PUBLIC"
+        internal var tunnel: QuickTunnel? = null
+            private set
         const val CHANNEL = "z8x_server"
         private const val STOP = "dev.z8x.animator.STOP"
         private const val NOTIFICATION = 8765
@@ -67,8 +72,8 @@ class McpService : Service() {
             .setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_server)
-            .setContentTitle("Z8X • Local MCP server")
-            .setContentText(ENDPOINT)
+            .setContentTitle(if (tunnel == null) "Z8X • Local MCP server" else "Z8X • Public MCP server")
+            .setContentText(if (tunnel == null) ENDPOINT else "Cloudflare Quick Tunnel • Bearer token required")
             .setCategory(Notification.CATEGORY_SERVICE)
             .setContentIntent(open)
             .setOngoing(true)
@@ -84,13 +89,15 @@ class McpService : Service() {
         }
         if (server != null) return START_NOT_STICKY
         try {
+            val session = if (intent.action == PUBLIC) QuickTunnel() else null
+            tunnel = session
             val notification = notification()
             if (Build.VERSION.SDK_INT >= 34) {
                 startForeground(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             } else startForeground(NOTIFICATION, notification)
             report(State.STARTING)
             val app = applicationContext
-            val listener = McpServer(filesDir.resolve("library"), app::preset, version = BuildConfig.VERSION_NAME)
+            val listener = McpServer(filesDir.resolve("library"), app::preset, version = BuildConfig.VERSION_NAME, tunnel = session)
             listener.onSaved = { update -> main.post { present(update) } }
             server = listener
             worker.execute {
@@ -98,7 +105,9 @@ class McpService : Service() {
                 main.post {
                     if (server !== listener) return@post
                     val problem = result.exceptionOrNull()
-                    if (problem == null) report(State.RUNNING) else {
+                    if (problem == null) {
+                        if (session == null) report(State.RUNNING) else launchTunnel(session)
+                    } else {
                         report(State.OFF, if (problem is BindException) "Port 8765 is already in use."
                             else "Could not start Z8X server. " + problem.message.orEmpty())
                         stopSelf()
@@ -112,10 +121,46 @@ class McpService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun launchTunnel(session: QuickTunnel) {
+        val binary = File(applicationInfo.nativeLibraryDir, "libcloudflared.so")
+        val home = filesDir
+        main.postDelayed({
+            if (tunnel === session && state == State.STARTING) {
+                report(State.OFF, "Cloudflare did not return a URL. Check your connection and try again.")
+                stopSelf()
+            }
+        }, 45_000)
+        thread(name = "Z8X cloudflared", isDaemon = true) {
+            try {
+                val process = session.start(binary, home) ?: return@thread
+                process.inputStream.bufferedReader().useLines { lines ->
+                    for (line in lines) {
+                        if (session.readAddress(line)) main.post {
+                            if (tunnel === session && state == State.STARTING) report(State.RUNNING)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Never forward process output to logs or the UI.
+            } finally {
+                session.stop()
+                main.post {
+                    if (tunnel === session && state != State.OFF) {
+                        report(State.OFF, "Cloudflare tunnel closed. Start a new tunnel to reconnect.")
+                        stopSelf()
+                    }
+                }
+            }
+        }
+    }
+
     override fun onDestroy() {
+        main.removeCallbacksAndMessages(null)
+        val session = tunnel
+        tunnel = null
         val previous = server
         server = null
-        if (previous != null) worker.execute { previous.close() }
+        if (previous != null) worker.execute { session?.stop(); previous.close() }
         stopForeground(STOP_FOREGROUND_REMOVE)
         report(State.OFF)
         super.onDestroy()

@@ -4,7 +4,15 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Intent
+import android.os.PersistableBundle
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -239,25 +247,72 @@ class MainActivity : Activity() {
         }
     }
 
+    private var pendingPublic = false
+    private var serverPanel: LinearLayout? = null
+
     private fun serverSettings() {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        serverPanel = panel
         serverDialog = AlertDialog.Builder(this).setTitle("Z8X MCP server")
-            .setMessage("${McpService.ENDPOINT}\n\nOther apps on this device can read and edit the library while enabled. " +
-                "Saved MCP changes open live in the editor. Undo restores the draft only. Use Save to library to share your edits.")
+            .setView(ScrollView(this).apply { addView(panel) })
             .setNegativeButton("Done", null).setPositiveButton("Enable", null)
-            .setOnDismissListener { serverDialog = null }.show()
+            .setOnDismissListener { serverDialog = null; serverPanel = null }.show()
         updateServerDialog()
+    }
+
+    private fun copyValue(label: String, value: String, sensitive: Boolean = false) {
+        val clip = ClipData.newPlainText(label, value)
+        if (sensitive) clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+        if (Build.VERSION.SDK_INT < 33) message("$label copied")
     }
 
     private fun updateServerDialog() {
         val button = serverDialog?.getButton(AlertDialog.BUTTON_POSITIVE) ?: return
+        val panel = serverPanel ?: return
+        panel.removeAllViews()
+        fun action(label: String, click: () -> Unit) {
+            panel.addView(Button(this).apply {
+                text = label
+                isAllCaps = false
+                setOnClickListener { click() }
+            })
+        }
+        fun note(value: String) { panel.addView(TextView(this).apply { text = value; textSize = 16f }) }
         val running = McpService.state != McpService.State.OFF
-        button.text = if (running) "Stop server" else "Enable server"
+        val session = McpService.tunnel
+        if (running && session != null) {
+            val endpoint = session.endpoint
+            note(endpoint ?: "Requesting a Cloudflare Quick Tunnel…")
+            note("Use Authorization: Bearer <token>. Anyone with the URL and token can read and edit your library.")
+            if (endpoint != null) action("Copy URL") { copyValue("MCP URL", endpoint) }
+            action("Copy Token") { copyValue("Bearer token", session.token, true) }
+            action("Regenerate Token") {
+                session.regenerate()
+                message("Previous token revoked. Copy the new token to reconnect.")
+            }
+        } else {
+            note(McpService.ENDPOINT + "\nOther apps on this device can read and edit the library without a password in local mode.")
+            if (running) action("Copy URL") { copyValue("MCP URL", McpService.ENDPOINT) }
+            else {
+                note("\nFor remote access, Cloudflare handles traffic. All clients will need a bearer token.")
+                action("Start Cloudflare Quick Tunnel") { enableServer(true) }
+            }
+        }
+        button.text = if (running) "Stop server" else "Enable local server"
         button.setOnClickListener {
-            if (running) stopService(serverIntent) else enableServer()
+            if (running) stopService(serverIntent) else enableServer(false)
         }
     }
 
-    private fun enableServer() {
+    private fun enableServer(publicAccess: Boolean) {
+        pendingPublic = publicAccess
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATIONS)
@@ -269,21 +324,21 @@ class MainActivity : Activity() {
             notificationSettings()
             return
         }
-        runCatching { startForegroundService(serverIntent) }
+        runCatching { startForegroundService(serverIntent.apply { if (publicAccess) action = McpService.PUBLIC }) }
             .onFailure { message("Could not start the server. " + it.message.orEmpty()) }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == NOTIFICATIONS) {
-            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) enableServer()
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) enableServer(pendingPublic)
             else notificationSettings()
         }
     }
 
     private fun notificationSettings() {
         AlertDialog.Builder(this).setTitle("Server notification required")
-            .setMessage("Allow Z8X notifications to see when the server is running and stop it from the notification. Then tap Enable server again.")
+            .setMessage("Allow Z8X notifications to see when the server is running and stop it from the notification. Then choose a server mode again.")
             .setNegativeButton("Cancel", null).setPositiveButton("Settings") { _, _ ->
                 runCatching { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) }

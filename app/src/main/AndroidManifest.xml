@@ -25,7 +25,7 @@
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-enabled loopback animation server for live editing by other apps on this device. Stopped from the ongoing notification or editor." />
+                android:value="User-enabled loopback animation server for live editing locally or through an optional authenticated Cloudflare tunnel. Stopped from the ongoing notification or editor." />
         </service>
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -23,11 +23,12 @@ private const val MAX_BODY = 1_048_576
 private const val MAX_HEADER = 16_384
 
 /** Stateless MCP over HTTP. One bounded JSON request per connection, no SSE channel. */
-class McpServer(
+internal class McpServer(
     directory: File,
     preset: (String, String) -> Clip,
     port: Int = 8765,
     version: String = "1.0.0",
+    private val tunnel: QuickTunnel? = null,
 ) : Closeable {
     private val tools = McpTools(ClipLibrary(directory), preset)
     internal var onSaved: ((McpChange) -> Unit)?
@@ -88,6 +89,7 @@ class McpServer(
             val bytes = json?.toString()?.toByteArray() ?: ByteArray(0)
             val headers = buildString {
                 append("HTTP/1.1 $status\r\nConnection: close\r\nCache-Control: no-store\r\n")
+                if (status.startsWith("401")) append("WWW-Authenticate: Bearer\r\n")
                 if (status.startsWith("405")) append("Allow: POST\r\n")
                 if (json != null) append("Content-Type: application/json; charset=utf-8\r\n")
                 append("Content-Length: ${bytes.size}\r\n\r\n")
@@ -110,9 +112,18 @@ class McpServer(
             }
             headers[field] = line.substringAfter(':').trim()
         }
-        val host = headers["host"]
-        if (host != "127.0.0.1:$port" && host != "localhost:$port") return reply("403 Forbidden")
-        if ("origin" in headers && headers["origin"] != "http://$host") return reply("403 Forbidden")
+        // The proxy connects from loopback too. Never infer authentication from Host or client IP.
+        if (tunnel != null && !tunnel.authorized(headers["authorization"])) return reply("401 Unauthorized")
+        if (tunnel == null && headers.keys.any { it.startsWith("cf-") || it.startsWith("x-forwarded-") || it == "forwarded" }) {
+            return reply("403 Forbidden")
+        }
+        val host = headers["host"] ?: return reply("403 Forbidden")
+        val origin = when (host) {
+            "127.0.0.1:$port", "localhost:$port" -> "http://$host"
+            tunnel?.host -> "https://$host"
+            else -> return reply("403 Forbidden")
+        }
+        if ("origin" in headers && headers["origin"] != origin) return reply("403 Forbidden")
         if (request[0] == "GET" && request[1] == "/health") {
             return reply("200 OK", rpcObject("ok" to true, "name" to "Z8X", "version" to info.getString("version")))
         }
