@@ -8,6 +8,7 @@ import java.net.URL
 import java.util.zip.GZIPInputStream
 import javax.net.ssl.HttpsURLConnection
 
+private const val WORKER = "https://raspy-salad-1789.aymanamed04.workers.dev/"
 internal const val MAX_TEMPLATE_BYTES = 2 * 1024 * 1024
 internal val usernamePattern = Regex("[A-Za-z0-9_]{1,20}")
 internal data class AvatarProfile(val colors: Map<String, Int>, val shirt: Long?, val pants: Long?)
@@ -24,19 +25,16 @@ internal data class AvatarData(val colors: Map<String, Int>, val shirt: ByteArra
 }
 
 internal class AvatarApi(
-    private val fetch: (String, JSONObject?, String?) -> ByteArray = ::requestAvatarData,
+    private val fetch: (String, String?) -> ByteArray = ::requestAvatarData,
 ) {
-    private fun json(url: String, body: JSONObject? = null) =
-        JSONObject(String(fetch(url, body, null), Charsets.UTF_8))
+    private fun json(url: String) =
+        JSONObject(String(fetch(url, null), Charsets.UTF_8))
 
     fun lookup(name: String): AvatarProfile {
         require(usernamePattern.matches(name))
-        val users = json("https://users.roblox.com/v1/usernames/users", JSONObject()
-            .put("usernames", JSONArray().put(name)).put("excludeBannedUsers", true)).getJSONArray("data")
-        val userId = users.optJSONObject(0)?.optLong("id") ?: 0L
-        if (userId <= 0) throw UnknownAvatar()
-        val model = json("https://avatar.roblox.com/v4/avatar/users/$userId?selectionTypes=AvatarModel")
-            .getJSONObject("avatarModel")
+        val response = json("$WORKER?username=$name")
+        if (response.optString("error") == "User not found") throw UnknownAvatar()
+        val model = response.optJSONObject("avatar") ?: response.getJSONObject("avatarModel")
         val body = model.getJSONObject("bodyColors")
         val colors = joints("R15").associateWith { part ->
             val group = when {
@@ -44,6 +42,9 @@ internal class AvatarApi(
                 part.endsWith("Torso") -> "torso"
                 else -> (if (part.startsWith("Right")) "right" else "left") +
                     (if (part.endsWith("Arm") || part.endsWith("Hand")) "Arm" else "Leg")
+            }
+            if (body.has(group + "ColorId")) {
+                return@associateWith avatarColors.getValue(body.getInt(group + "ColorId"))
             }
             val rgb = body.getString(group + "Color").removePrefix("#")
             require(rgb.length == 6 && rgb.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' })
@@ -76,22 +77,25 @@ internal class AvatarApi(
             if (id !in ids || item.optString("state") != "Completed") continue
             // An unavailable shirt thumbnail should not suppress the pants preview.
             if (Thread.currentThread().isInterrupted) break
-            runCatching { fetch(cdn(item.getString("imageUrl")), null, null) }
+            runCatching { fetch(cdn(item.getString("imageUrl")), null) }
                 .onSuccess { previews[id] = it }
         }
         return previews
     }
 
-    fun clothes(profile: AvatarProfile, key: String, isTemplate: (ByteArray) -> Boolean): AvatarData {
+    fun clothes(profile: AvatarProfile, key: String? = null, isTemplate: (ByteArray) -> Boolean): AvatarData {
         fun load(id: Long, property: String): ByteArray {
             fun asset(assetId: Long): ByteArray {
-                val url = "https://apis.roblox.com/asset-delivery-api/v1/assetId/$assetId"
-                val response = fetch(url, null, key)
+                val response = if (key.isNullOrBlank()) {
+                    fetch("$WORKER?assetId=$assetId", null)
+                } else {
+                    fetch("https://apis.roblox.com/asset-delivery-api/v1/assetId/$assetId", key)
+                }
                 // Open Cloud returns a signed CDN location. Accept a direct stream
                 // too, but still validate it as a PNG or clothing XML below.
                 if (response.firstOrNull { it.toInt() !in 0..32 }?.toInt() != '{'.code) return response
                 val location = JSONObject(String(response, Charsets.UTF_8)).getString("location")
-                return fetch(cdn(location), null, null)
+                return fetch(cdn(location), null)
             }
             val source = asset(id)
             if (isTemplate(source)) return source
@@ -117,7 +121,7 @@ internal class AvatarApi(
 
 internal class UnknownAvatar : Exception()
 
-private fun requestAvatarData(url: String, body: JSONObject?, key: String?): ByteArray {
+private fun requestAvatarData(url: String, key: String?): ByteArray {
     check(!Thread.currentThread().isInterrupted)
     val connection = URL(url).openConnection() as HttpsURLConnection
     try {
@@ -129,16 +133,12 @@ private fun requestAvatarData(url: String, body: JSONObject?, key: String?): Byt
             require(connection.url.host == "apis.roblox.com" && key.all { it.code in 33..126 })
             connection.setRequestProperty("x-api-key", key)
         }
-        if (body != null) {
-            val payload = body.toString().toByteArray()
-            connection.requestMethod = "POST"
-            connection.setRequestProperty("Content-Type", "application/json")
-            connection.doOutput = true
-            connection.setFixedLengthStreamingMode(payload.size)
-            connection.outputStream.use { it.write(payload) }
-        }
-        check(connection.responseCode == 200)
-        val max = if (key != null || connection.url.host.endsWith(".rbxcdn.com")) MAX_TEMPLATE_BYTES else 512 * 1024
+        val status = connection.responseCode
+        if (status == 404 && url.startsWith("$WORKER?username=")) throw UnknownAvatar()
+        check(status == 200)
+        val max = if (key != null || url.startsWith("$WORKER?assetId=") || connection.url.host.endsWith(".rbxcdn.com")) {
+            MAX_TEMPLATE_BYTES
+        } else 512 * 1024
         connection.inputStream.buffered().use { stream ->
             stream.mark(2)
             val compressed = stream.read() == 31 && stream.read() == 139

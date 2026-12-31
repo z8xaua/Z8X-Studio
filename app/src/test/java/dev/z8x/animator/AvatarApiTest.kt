@@ -31,40 +31,30 @@ class AvatarApiTest {
     }
 
     @Test fun usernameAndAvatarModelExpandColorsAndSelectOnlyClassicClothes() {
-        val api = AvatarApi { url, post, key ->
+        val api = AvatarApi { url, key ->
             assertNull(key)
-            when (url) {
-                "https://users.roblox.com/v1/usernames/users" -> {
-                    assertEquals("TestUser", post!!.getJSONArray("usernames").getString(0))
-                    """{"data":[{"id":6199265959}]}"""
-                }
-                "https://avatar.roblox.com/v4/avatar/users/6199265959?selectionTypes=AvatarModel" -> {
-                    assertNull(post)
-                    """{"avatarModel":{"bodyColors":{"headColor":"#102030","torsoColor":"fffEFD",
-                        "leftArmColor":"#351265","rightArmColor":"#bdea00","leftLegColor":"#048ed3",
-                        "rightLegColor":"#da0237"},"assets":[{"id":121352986425471,"assetType":{"id":11}},
-                        {"id":278,"assetType":{"id":12}},{"id":202,"assetType":{"id":67}}]}}"""
-                }
-                else -> error("Unexpected request")
-            }.toByteArray()
+            assertEquals("https://raspy-salad-1789.aymanamed04.workers.dev/?username=TestUser", url)
+            """{"user":{"id":1},"avatar":{"bodyColors":{"headColorId":194,"torsoColorId":23,
+                "leftArmColorId":26,"rightArmColorId":1017,"leftLegColorId":226,
+                "rightLegColorId":102},"assets":[{"id":121352986425471,"assetType":{"id":11}},
+                {"id":278,"assetType":{"id":12}},{"id":202,"assetType":{"id":67}}]}}""".toByteArray()
         }
         val result = api.lookup("TestUser")
         assertEquals(joints("R15").toSet(), result.colors.keys)
-        assertEquals(0x102030, result.colors.getValue("Head"))
-        assertEquals(0xfffefd, result.colors.getValue("LowerTorso"))
-        assertEquals(0x351265, result.colors.getValue("LeftHand"))
-        assertEquals(0xbdea00, result.colors.getValue("RightUpperArm"))
-        assertEquals(0x048ed3, result.colors.getValue("LeftLowerLeg"))
-        assertEquals(0xda0237, result.colors.getValue("RightFoot"))
+        assertEquals(0xa3a2a5, result.colors.getValue("Head"))
+        assertEquals(0x0d69ac, result.colors.getValue("LowerTorso"))
+        assertEquals(0x1b2a35, result.colors.getValue("LeftHand"))
+        assertEquals(0xffaf00, result.colors.getValue("RightUpperArm"))
+        assertEquals(0xfdea8d, result.colors.getValue("LeftLowerLeg"))
+        assertEquals(0x6e99ca, result.colors.getValue("RightFoot"))
         assertEquals(121352986425471L, result.shirt)
         assertEquals(278L, result.pants)
     }
 
     @Test fun loadsAColorPaletteWithoutClothing() {
-        val api = AvatarApi { url, _, _ ->
+        val api = AvatarApi { url, _ ->
             when {
-                url.endsWith("usernames/users") -> """{"data":[{"id":1}]}"""
-                url.contains("/v4/avatar/") ->
+                url.endsWith("?username=TestUser") ->
                     """{"avatarModel":{"bodyColors":{"headColor":"000001","torsoColor":"000002",
                         "leftArmColor":"000003","rightArmColor":"000004","leftLegColor":"000005",
                         "rightLegColor":"000006"}}}"""
@@ -78,13 +68,13 @@ class AvatarApiTest {
     }
 
     @Test fun rejectsUnknownUsersAndInvalidNames() {
-        val empty = AvatarApi { _, _, _ -> """{"data":[]}""".toByteArray() }
+        val empty = AvatarApi { _, _ -> """{"error":"User not found"}""".toByteArray() }
         assertThrows(UnknownAvatar::class.java) { empty.lookup("Missing") }
         assertThrows(IllegalArgumentException::class.java) { empty.lookup("name/invalid") }
     }
 
     @Test fun publicThumbnailsArePreviewsOnlyAndMatchByAssetId() {
-        val api = AvatarApi { url, _, key ->
+        val api = AvatarApi { url, key ->
             assertNull(key)
             when {
                 url.startsWith("https://thumbnails.roblox.com/v1/assets?assetIds=111,112&") ->
@@ -100,7 +90,7 @@ class AvatarApiTest {
     }
 
     @Test fun unavailableThumbnailDoesNotSuppressTheSecondGarment() {
-        val api = AvatarApi { url, _, key ->
+        val api = AvatarApi { url, key ->
             assertNull(key)
             when {
                 url.startsWith("https://thumbnails.roblox.com/v1/assets?") ->
@@ -116,8 +106,37 @@ class AvatarApiTest {
         assertArrayEquals("second".toByteArray(), result[112L])
     }
 
+    @Test fun keylessClothingRoutesGarmentAndTextureIdsThroughWorker() {
+        val worker = "https://raspy-salad-1789.aymanamed04.workers.dev/?assetId="
+        val png = byteArrayOf(-119, 80, 78, 71)
+        val api = AvatarApi { url, key ->
+            assertNull(key)
+            when (url) {
+                worker + "11" -> """{"location":"https://assetdelivery.rbxcdn.com/shirt"}""".toByteArray()
+                "https://assetdelivery.rbxcdn.com/shirt" ->
+                    """<Content name="ShirtTemplate"><url>rbxassetid://121</url></Content>""".toByteArray()
+                worker + "121", worker + "12" -> png
+                else -> error("Unexpected request $url")
+            }
+        }
+        val result = api.clothes(AvatarProfile(emptyMap(), 11, 12)) { it.contentEquals(png) }
+        assertArrayEquals(png, result.shirt)
+        assertArrayEquals(png, result.pants)
+    }
+
+    @Test fun failedWorkerDoesNotSilentlySwitchToDirectAssetDelivery() {
+        val api = AvatarApi { url, key ->
+            assertNull(key)
+            assertEquals("https://raspy-salad-1789.aymanamed04.workers.dev/?assetId=11", url)
+            throw java.io.IOException("403")
+        }
+        assertThrows(java.io.IOException::class.java) {
+            api.clothes(AvatarProfile(emptyMap(), 11, null), " ") { true }
+        }
+    }
+
     @Test fun authorizedClassicClothingFollowsOnlyTemplateIdsAndKeepsKeyOffCdn() {
-        val api = AvatarApi { url, _, key ->
+        val api = AvatarApi { url, key ->
             val id = url.substringAfterLast('/')
             if (url.startsWith("https://apis.roblox.com/asset-delivery-api/v1/assetId/")) {
                 assertEquals("one-use", key)
@@ -140,7 +159,7 @@ class AvatarApiTest {
     }
 
     @Test fun handlesDirectAuthorizedAssetStreams() {
-        val api = AvatarApi { url, _, key ->
+        val api = AvatarApi { url, key ->
             assertEquals("one-use", key)
             when (url.substringAfterLast('/')) {
                 "11" -> """<Content name="ShirtTemplate"><url>rbxassetid://222</url></Content>""".toByteArray()
@@ -155,7 +174,7 @@ class AvatarApiTest {
 
     @Test fun rejectsUnexpectedDownloadDestinations() {
         for (url in listOf("https://evil.invalid/", "http://t.rbxcdn.com/a", "https://t.rbxcdn.com.evil.invalid/")) {
-            val api = AvatarApi { _, _, _ -> """{"location":"$url"}""".toByteArray() }
+            val api = AvatarApi { _, _ -> """{"location":"$url"}""".toByteArray() }
             assertThrows(IllegalArgumentException::class.java) {
                 api.clothes(AvatarProfile(emptyMap(), 11L, null), "one-use") { true }
             }

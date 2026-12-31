@@ -155,6 +155,48 @@ internal class AvatarController(
         setPadding(pad, pad / 2, pad, pad / 2)
     }
 
+    // Activity lifetime only. Never persist the override or include it in saved state.
+    private var assetKey: String? = null
+
+    fun settings() {
+        dialog?.dismiss()
+        val password = EditText(activity).apply {
+            hint = "Optional Open Cloud API key"
+            contentDescription = hint
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
+        val form = panel().apply {
+            addView(TextView(activity).apply {
+                text = (if (assetKey == null) "Using the Cloudflare Worker." else "Personal key active.") +
+                    " A personal key overrides clothing delivery for this editor session. " +
+                    "It goes only to Roblox and is never saved. Refresh a saved avatar to apply changes."
+            })
+            addView(password)
+        }
+        val prompt = AlertDialog.Builder(activity).setTitle("Avatar settings")
+            .setView(ScrollView(activity).apply { addView(form) })
+            .setNegativeButton("Cancel", null)
+            .setNeutralButton("Use proxy") { _, _ -> assetKey = null }
+            .setPositiveButton("Use key", null).create()
+        prompt.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        prompt.setOnDismissListener { password.text.clear() }
+        prompt.show()
+        prompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val value = password.text.toString().trim()
+            if (value.isEmpty() || value.any { it.code !in 33..126 }) {
+                password.error = "Enter a valid key or choose Use proxy."
+            } else {
+                assetKey = value
+                prompt.dismiss()
+            }
+        }
+        dialog = prompt
+    }
+
     fun show() {
         dialog?.dismiss()
         cancel()
@@ -169,7 +211,7 @@ internal class AvatarController(
         }
         val refresh = CheckBox(activity).apply { text = "Refresh saved appearance online" }
         val form = panel().apply {
-            addView(TextView(activity).apply { text = "Enter a username. Saved avatars work offline on R6 and R15." })
+            addView(TextView(activity).apply { text = "Enter a username. Online lookups use a Cloudflare Worker. Saved avatars work offline on R6 and R15." })
             addView(field)
             addView(refresh)
             addView(Button(activity).apply {
@@ -196,7 +238,6 @@ internal class AvatarController(
 
     private data class Appearance(
         val skin: AvatarSkin?, val status: String, val missing: AvatarProfile? = null,
-        val previous: AvatarSkin? = null,
     )
 
     private fun save(name: String, data: AvatarData): Appearance {
@@ -206,12 +247,13 @@ internal class AvatarController(
         return Appearance(skin, if (saved) "Loaded $label" else "Loaded $label. Offline storage unavailable.")
     }
 
-    private fun load(name: String, refresh: Boolean, profile: AvatarProfile? = null, key: String? = null) {
+    private fun load(name: String, refresh: Boolean) {
+        val key = assetKey
         message("Loading @$name…")
         background({
             val previous = cached(name)
             if (previous != null && !refresh) return@background Appearance(previous, "Loaded @$name offline")
-            val model = profile ?: try {
+            val model = try {
                 api.lookup(name)
             } catch (error: Exception) {
                 if (previous != null) return@background Appearance(previous, "Using saved appearance for @$name")
@@ -220,78 +262,46 @@ internal class AvatarController(
             if (model.shirt == null && model.pants == null) {
                 return@background save(name, AvatarData(model.colors, null, null))
             }
-            if (key == null) {
-                val colors = AvatarData(model.colors, null, null)
-                // Preserve the saved outfit until an explicit replacement is chosen.
-                if (previous == null) return@background save(name, colors).copy(status = "", missing = model)
-                return@background Appearance(colors.skin(), "", model, previous)
-            }
             try {
                 save(name, api.clothes(model, key, ::isTemplate))
             } catch (_: Exception) {
-                val saved = previous?.takeIf { it.shirt != null || it.pants != null }
-                Appearance(saved, if (saved == null) "Showing the grey dummy." else "Using the saved outfit.", model)
+                // Keep any saved outfit intact until the user chooses a replacement.
+                val colors = AvatarData(model.colors, null, null)
+                if (previous == null) return@background save(name, colors).copy(
+                    status = "Showing body colors.", missing = model)
+                Appearance(previous, "Using the saved appearance.", model)
             }
         }) { result ->
             install(name.takeIf { result.skin != null }, result.skin)
-            if (result.missing != null) options(name, result.missing, result.status, result.previous)
+            if (result.missing != null) options(name, result.missing, result.status)
             else message(result.status)
         }
     }
 
-    // Ask for authorization only when there is actual classic clothing to load.
-    private fun options(name: String, profile: AvatarProfile, status: String, previous: AvatarSkin?) {
-        fun restoreOutfit() {
-            if (previous != null) install(name, previous)
-        }
+    private fun options(name: String, profile: AvatarProfile, status: String) {
         val previews = LinearLayout(activity).apply {
             gravity = android.view.Gravity.CENTER
         }
-        val password = EditText(activity).apply {
-            hint = "Optional Open Cloud API key"
-            contentDescription = hint
-            setSingleLine()
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-            isSaveEnabled = false
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
-        }
         val form = panel().apply {
             addView(TextView(activity).apply {
-                text = (if (status.isEmpty()) "" else "Clothing unavailable. $status\n\n") +
-                    "Use body colors only, or load classic clothing with a Roblox Open Cloud key " +
-                    "with asset delivery access. The key goes only to apis.roblox.com for this request " +
-                    "and is never saved."
+                text = "Classic clothing unavailable. $status You can use a local template or save body colors only."
             })
             addView(previews)
             addView(Button(activity).apply {
                 text = "Use a local clothing PNG…"
                 isAllCaps = false
-                setOnClickListener { restoreOutfit(); templates(name, profile.colors) }
+                setOnClickListener { templates(name, profile.colors) }
             })
-            addView(password)
         }
         val prompt = AlertDialog.Builder(activity).setTitle("@$name • Classic clothing")
             .setView(ScrollView(activity).apply { addView(form) })
-            .setNegativeButton("Close") { _, _ -> restoreOutfit() }.setPositiveButton("Load", null)
-            .setOnCancelListener { restoreOutfit() }
+            .setNegativeButton("Close", null)
             .setNeutralButton("Colors only") { _, _ ->
                 background({ save(name, AvatarData(profile.colors, null, null)) }) {
                     install(name, it.skin)
                     message(it.status)
                 }
-            }.create()
-        prompt.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        prompt.show()
-        prompt.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val key = password.text.toString().trim()
-            if (key.isEmpty()) {
-                password.error = "Enter an authorized key or choose Colors only."
-                return@setOnClickListener
-            }
-            prompt.dismiss()
-            load(name, true, profile, key)
-        }
+            }.show()
         dialog = prompt
         val task = thumbnails.submit {
             val images = runCatching {
@@ -316,7 +326,6 @@ internal class AvatarController(
         }
         prompt.setOnDismissListener {
             task.cancel(true)
-            password.text.clear()
         }
     }
 }

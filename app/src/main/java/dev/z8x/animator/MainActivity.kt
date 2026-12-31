@@ -136,7 +136,7 @@ class MainActivity : Activity() {
             "New animation", "Open JSON…", "Open from library", "Save to library",
             "Load Roblox Avatar", "Attach Prop",
             "MCP server   •   $status", "AI Activity Bar   •   "+if (editor.activityVisible) "On" else "Off",
-            "Recover draft before MCP edits", "Connect to local server", "Check for updates",
+            "Recover draft before MCP edits", "Connect to local server", "Check for updates", "Avatar settings",
         )) { index ->
             when (index) {
                 0 -> choosePreset()
@@ -150,6 +150,7 @@ class MainActivity : Activity() {
                 8 -> documents.recover(::open)
                 9 -> connect()
                 10 -> updater.check(manual = true)
+                11 -> avatars.settings()
             }
         }
     }
