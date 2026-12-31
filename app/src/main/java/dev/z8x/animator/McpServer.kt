@@ -27,7 +27,7 @@ internal class McpServer(
     directory: File,
     preset: (String, String) -> Clip,
     port: Int = 8765,
-    version: String = "1.0.0",
+    version: String = BuildConfig.VERSION_NAME,
     private val tunnel: QuickTunnel? = null,
 ) : Closeable {
     private val tools = McpTools(ClipLibrary(directory), preset)

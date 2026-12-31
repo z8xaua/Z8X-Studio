@@ -31,17 +31,17 @@ private fun newer(version: String, installed: String): Boolean {
     return release[index] > current[index]
 }
 
-internal fun parseRelease(json: JSONObject, repo: String, installed: String): Release? {
+internal fun parseRelease(json: JSONObject, repo: String, installed: String, debug: Boolean = false): Release? {
     if (json.optBoolean("draft") || json.optBoolean("prerelease")) return null
     val tag = json.getString("tag_name")
     val version = tag.removePrefix("v")
     if (!newer(version, installed)) return null
     val assets = json.getJSONArray("assets")
-    val apks = (0 until assets.length()).map(assets::getJSONObject).filter {
-        it.getString("name").endsWith(".apk", ignoreCase = true) && it.optString("state") == "uploaded"
-    }
-    val apk = apks.singleOrNull { it.getString("name").equals("Z8X.apk", ignoreCase = true) }
-        ?: apks.singleOrNull() ?: error("The release must include a Z8X.apk file.")
+    // Debug and production builds have different application IDs and signing keys.
+    val filename = if (debug) "Z8X-debug.apk" else "Z8X.apk"
+    val apk = (0 until assets.length()).map(assets::getJSONObject).singleOrNull {
+        it.getString("name").equals(filename, ignoreCase = true) && it.optString("state") == "uploaded"
+    } ?: error("The release must include one $filename file.")
     val url = apk.getString("browser_download_url")
     val uri = URI(url)
     val path = "/$repo/releases/download/$tag/" + apk.getString("name")
@@ -58,10 +58,11 @@ internal fun parseRelease(json: JSONObject, repo: String, installed: String): Re
     return Release(version, notes, url, bytes, digest)
 }
 
-internal fun latestRelease(repo: String, installed: String): Release? {
+internal fun latestRelease(repo: String, installed: String, debug: Boolean): Release? {
     val connection = URL("https://api.github.com/repos/$repo/releases/latest").openConnection() as HttpsURLConnection
     try {
         connection.instanceFollowRedirects = false
+        connection.useCaches = false
         connection.connectTimeout = 10_000
         connection.readTimeout = 15_000
         connection.setRequestProperty("Accept", "application/vnd.github+json")
@@ -79,7 +80,7 @@ internal fun latestRelease(repo: String, installed: String): Release? {
             require(count <= MAX_RESPONSE_BYTES) { "Release information is too large." }
             String(data, 0, count, Charsets.UTF_8)
         }
-        return parseRelease(JSONObject(response), repo, installed)
+        return parseRelease(JSONObject(response), repo, installed, debug)
     } finally {
         connection.disconnect()
     }

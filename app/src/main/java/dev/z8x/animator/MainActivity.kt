@@ -83,7 +83,6 @@ class MainActivity : Activity() {
         resumed = true
         if (::editor.isInitialized) editor.onResume()
         updater.onResume()
-        updater.check(manual = false)
     }
 
     override fun onPause() {
@@ -136,7 +135,7 @@ class MainActivity : Activity() {
             "New animation", "Open JSON…", "Open from library", "Save to library",
             "Load Roblox Avatar", "Attach Prop",
             "MCP server   •   $status", "AI Activity Bar   •   "+if (editor.activityVisible) "On" else "Off",
-            "Recover draft before MCP edits", "Connect to local server", "Check for updates", "Avatar settings",
+            "Recover draft before MCP edits", "Connect to local server", "Settings",
         )) { index ->
             when (index) {
                 0 -> choosePreset()
@@ -149,8 +148,12 @@ class MainActivity : Activity() {
                 7 -> editor.toggleActivity()
                 8 -> documents.recover(::open)
                 9 -> connect()
-                10 -> updater.check(manual = true)
-                11 -> avatars.settings()
+                10 -> choices("Settings", listOf("Check for Updates", "Avatar settings")) { setting ->
+                    when (setting) {
+                        0 -> updater.check(manual = true)
+                        1 -> avatars.settings()
+                    }
+                }
             }
         }
     }

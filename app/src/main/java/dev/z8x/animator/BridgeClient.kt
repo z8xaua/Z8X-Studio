@@ -29,7 +29,7 @@ class BridgeClient internal constructor(private val open: (URL) -> HttpURLConnec
         val init = request("initialize", JSONObject()
             .put("protocolVersion", protocols.first())
             .put("capabilities", JSONObject())
-            .put("clientInfo", JSONObject().put("name", "z8x-animator").put("version", "1.0.0")))
+            .put("clientInfo", JSONObject().put("name", "z8x-animator").put("version", BuildConfig.VERSION_NAME)))
         val version = init.getJSONObject("serverInfo").getString("version")
         val negotiated = init.getString("protocolVersion")
         if (negotiated !in protocols) throw IOException("Unsupported MCP version $negotiated.")

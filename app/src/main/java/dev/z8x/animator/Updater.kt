@@ -23,7 +23,6 @@ import java.io.File
 import java.util.concurrent.Executors
 
 private const val APK_TYPE = "application/vnd.android.package-archive"
-private const val DAY_MS = 86_400_000L
 private const val NO_DOWNLOAD = -1L
 
 /** Only show prompts while the editor is visible. DownloadManager owns background transfers. */
@@ -36,6 +35,8 @@ class Updater(private val activity: Activity) {
     private val downloadId get() = prefs.getLong("download", NO_DOWNLOAD)
     private val main = Handler(Looper.getMainLooper())
     private var resumed = false
+    private var firstResume = true
+    private var pendingOffer: Release? = null
     private var checking = false
     private var manualCheck = false
     private var polling = false
@@ -52,7 +53,21 @@ class Updater(private val activity: Activity) {
 
     fun onResume() {
         resumed = true
-        worker.execute { main.post { if (visible && downloadId != NO_DOWNLOAD) poll() } }
+        // Wait for enqueues from a previous activity before deciding whether to check.
+        worker.execute {
+            main.post {
+                if (!visible) return@post
+                val startup = firstResume
+                firstResume = false
+                val pending = pendingOffer
+                pendingOffer = null
+                when {
+                    downloadId != NO_DOWNLOAD -> poll()
+                    pending != null -> offer(pending)
+                    startup -> check(manual = false)
+                }
+            }
+        }
     }
 
     fun onPause() {
@@ -78,17 +93,11 @@ class Updater(private val activity: Activity) {
 
     fun check(manual: Boolean) {
         if (!visible || dialog?.isShowing == true || downloadId != NO_DOWNLOAD) return
-        if (activity.packageName.endsWith(".debug")) {
-            if (manual) message("Install the signed Z8X release to receive in-app updates.")
-            return
-        }
         val repo = UpdateConfig.repository
         if (repo == null) {
             if (manual) message("This Z8X build has no update channel configured.")
             return
         }
-        val now = System.currentTimeMillis()
-        if (!manual && now - prefs.getLong("checked", 0) in 0L until DAY_MS) return
         if (manual) {
             manualCheck = true
             message("Checking for Z8X updates…")
@@ -96,13 +105,16 @@ class Updater(private val activity: Activity) {
         if (checking) return
         checking = true
         worker.execute {
-            val result = runCatching { latestRelease(repo, BuildConfig.VERSION_NAME) }
+            val result = runCatching { latestRelease(repo, BuildConfig.VERSION_NAME, BuildConfig.DEBUG) }
             main.post {
                 val notify = manualCheck
                 manualCheck = false
                 checking = false
-                if (!visible || downloadId != NO_DOWNLOAD) return@post
-                prefs.edit().putLong("checked", now).apply()
+                if (downloadId != NO_DOWNLOAD) return@post
+                if (!visible) {
+                    pendingOffer = result.getOrNull()
+                    return@post
+                }
                 result.fold({ release ->
                     if (release != null) offer(release)
                     else if (notify) message("Z8X is up to date.")
@@ -115,9 +127,9 @@ class Updater(private val activity: Activity) {
         val size = "%.1f MB".format(release.bytes / 1_000_000.0)
         dialog = AlertDialog.Builder(activity)
             .setTitle("Z8X " + release.version + " available")
-            .setMessage(release.notes.ifBlank { "A new Z8X build is ready." })
+            .setMessage(release.notes.ifBlank { "A new Z8X build is ready." } + "\n\nDownload size: $size")
             .setNegativeButton("Later", null)
-            .setPositiveButton("Download ($size)") { _, _ -> enqueue(release) }
+            .setPositiveButton("Download & Install") { _, _ -> enqueue(release) }
             .show()
     }
 

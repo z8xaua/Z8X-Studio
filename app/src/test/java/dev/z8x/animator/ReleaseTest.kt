@@ -41,6 +41,17 @@ class ReleaseTest {
         assertEquals(3, result.bytes)
     }
 
+    @Test fun selectsOnlyTheInstalledBuildType() {
+        val debug = release(file = "Z8X-debug.apk")
+        val production = release()
+        assertThrows(IllegalStateException::class.java) { parseRelease(debug, repo, "1.0.0") }
+        assertThrows(IllegalStateException::class.java) { parseRelease(production, repo, "1.0.0", debug = true) }
+        production.getJSONArray("assets").put(debug.getJSONArray("assets").getJSONObject(0))
+        val base = "https://github.com/$repo/releases/download/v1.10.0/"
+        assertEquals(base + "Z8X-debug.apk", parseRelease(production, repo, "1.0.0", debug = true)!!.url)
+        assertEquals(base + "Z8X.apk", parseRelease(production, repo, "1.0.0")!!.url)
+    }
+
     @Test fun rejectsUnexpectedOrAmbiguousPackages() {
         val json = release(file = "other.apk")
         json.getJSONArray("assets").put(release(file = "other2.apk").getJSONArray("assets").getJSONObject(0))

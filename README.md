@@ -1,4 +1,4 @@
-[![Download Latest APK](https://img.shields.io/badge/Download-Latest%20APK-00C853?style=for-the-badge&logo=android&logoColor=white)](https://github.com/z8xaua/Z8X-Studio/releases/latest)
+[![Download v1.0.1 debug APK](https://img.shields.io/badge/Download-v1.0.1%20Debug%20APK-00C853?style=for-the-badge&logo=android&logoColor=white)](https://github.com/z8xaua/Z8X-Studio/releases/download/v1.0.1/Z8X-debug.apk)
 ![Latest Release](https://img.shields.io/github/v/release/z8xaua/Z8X-Studio?style=for-the-badge&color=00b4d8)
 ![Downloads](https://img.shields.io/github/downloads/z8xaua/Z8X-Studio/total?style=for-the-badge&color=ff9f1c)
 
@@ -17,9 +17,9 @@ Animate a matte-grey R15 or R6 mannequin on your phone. Edit poses by touch or w
 
 ## Install and update
 
-For a signed build, download **Z8X.apk** from the [latest release](https://github.com/z8xaua/Z8X-Studio/releases/latest) and open it on Android. For a development build or before the first release, open **Actions → Build Z8X APK → a successful run → Artifacts → Z8X** and extract the APK.
+Download [**Z8X-debug.apk**](https://github.com/z8xaua/Z8X-Studio/releases/download/v1.0.1/Z8X-debug.apk) from [Z8X Studio v1.0.1](https://github.com/z8xaua/Z8X-Studio/releases/tag/v1.0.1) and open it on Android. This is the debug build (versionCode 2). If you have v1.0.0, install this update manually to enable future in-app updates.
 
-Configured release builds check for updates once a day when you open Z8X. Use **Menu → Check for updates** at any time. Review the notes, tap **Download** and follow Android’s installation prompt. If prompted, enable **Allow from this source** for Z8X, then return to finish. Z8X checks the package, version, signing certificate and published checksum when available.
+Z8X checks for updates at startup. To check manually, choose **Menu → Settings → Check for Updates**. Review the notes, tap **Download** and follow Android’s installation prompt. If prompted, enable **Allow from this source** for Z8X, then return to finish. Z8X checks the package, version, signing certificate and published checksum when available.
 
 ## Create and edit
 
@@ -36,7 +36,7 @@ Configured release builds check for updates once a day when you open Z8X. Use **
 
 No Open Cloud key is required. Online lookups send the username and classic clothing asset IDs to the Cloudflare Worker at `raspy-salad-1789.aymanamed04.workers.dev`. Z8X loads available classic clothing automatically. If delivery fails, you can keep the saved appearance, choose **Colors only** or import a **585 × 559 PNG** template (up to 2 MiB per garment). Roblox thumbnails are previews only.
 
-**Menu → Avatar settings** lets you override asset delivery with your own authorized Open Cloud key. The key goes only to Roblox, stays in memory until the editor activity closes or is recreated, and never goes to the Worker. Choose **Use proxy** to clear it. Username lookups always use the Worker. Use **Refresh saved appearance online** to retry clothing after changing settings. Layered clothing, accessories and custom body meshes are outside this preview.
+**Menu → Settings → Avatar settings** lets you override asset delivery with your own authorized Open Cloud key. The key goes only to Roblox, stays in memory until the editor activity closes or is recreated, and never goes to the Worker. Choose **Use proxy** to clear it. Username lookups always use the Worker. Use **Refresh saved appearance online** to retry clothing after changing settings. Layered clothing, accessories and custom body meshes are outside this preview.
 
 **Menu → Attach Prop** opens an OBJ or self-contained, uncompressed GLB 2.0 mesh up to 8 MiB and 80,000 triangles. Switch between RightHand and LeftHand on R15 or the ends of Right Arm and Left Arm on R6. Adjust the offset in studs, rotation in degrees and size, then tap **Attach**. Use **Change** or **Detach** to replace or remove it. The most recent mesh and its size stay on the device. Clips carry the grip metadata. Static geometry and basic colors are supported, without texture maps or external material files.
 
@@ -96,7 +96,7 @@ gh run download "$run" --name Z8X --dir ./downloads
 
 ### Sign and release
 
-Without signing secrets, branch builds use a separate debug package with updates disabled. For in-place updates, keep the same signing key for every release. Create it **once**, back it up securely and keep it outside Git. Enter the corresponding passwords when prompted.
+Without signing secrets, branch builds use a separate debug package. Debug builds look for `Z8X-debug.apk`, and production builds look for `Z8X.apk`. For in-place updates, keep the same signing key for every release. Create it **once**, back it up securely and keep it outside Git. Enter the corresponding passwords when prompted. The tag commands below assume you have already committed and pushed version 1.0.2.
 
 ```bash
 keytool -genkeypair -keystore "$HOME/z8x.jks" -storetype JKS -alias z8x \
@@ -105,8 +105,8 @@ base64 < "$HOME/z8x.jks" | tr -d '\n' | gh secret set Z8X_KEYSTORE_BASE64
 gh secret set Z8X_KEY_ALIAS --body z8x
 gh secret set Z8X_STORE_PASSWORD
 gh secret set Z8X_KEY_PASSWORD
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.0.2
+git push origin v1.0.2
 ```
 
-The tag workflow verifies the signature and publishes **Z8X.apk** to GitHub Releases. Download it with `gh release download --pattern Z8X.apk --dir ./release`. For each later release, increase both `versionCode` and `versionName` in [app/build.gradle](app/build.gradle), commit and push, then tag that commit with the matching version, such as `v1.0.1`.
+The tag workflow verifies the signature and publishes **Z8X.apk** to GitHub Releases. Download it with `gh release download --pattern Z8X.apk --dir ./release`. For each later release, increase both `versionCode` and `versionName` in [app/build.gradle](app/build.gradle), commit and push, then tag that commit with the matching version, such as `v1.0.2`.
