@@ -50,6 +50,27 @@ class ExportTest {
         }
     }
 
+    @Test fun scriptUsesRigSpecificPartNamesAndPreservesMicroseconds() {
+        for (rig in listOf("R6", "R15")) {
+            val clip = example(rig)
+            val key = clip.frames.single().copy(time = .000001, style = "Elastic", direction = "InOut")
+            val script = luau(clip.copy(frames = listOf(key)))
+            assertTrue("""addFrame(0.000001, "Start", "Elastic", "InOut"""" in script)
+            assertTrue("pose.Name = part" in script)
+            assertTrue("pose.EasingDirection = Enum.PoseEasingDirection[direction]" in script)
+            assertTrue("pose.EasingStyle = Enum.PoseEasingStyle[style]" in script)
+            if (rig == "R6") {
+                assertTrue("""Torso = "HumanoidRootPart", -- RootJoint""" in script)
+                assertTrue("""["Right Arm"] = "Torso", -- Right Shoulder""" in script)
+                assertTrue("""["Left Leg"] = "Torso", -- Left Hip""" in script)
+            } else {
+                assertTrue("""LowerTorso = "HumanoidRootPart", -- Root""" in script)
+                assertTrue("""RightHand = "RightLowerArm", -- RightWrist""" in script)
+                assertTrue("""LeftFoot = "LeftLowerLeg", -- LeftAnkle""" in script)
+            }
+        }
+    }
+
     @Test fun noEmptyOrAmbiguousExports() {
         val clip = example("R6")
         assertThrows(IllegalArgumentException::class.java) { luau(clip.copy(frames = emptyList())) }

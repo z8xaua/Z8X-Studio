@@ -15,6 +15,9 @@ internal class EditorState(initial: Clip) {
     var time = 0.0
         private set
     val frame get() = clip.frames.getOrNull(clip.keyIndex(time))
+    private var clipboard: Map<String, Pose>? = null
+    private var copiedRig: String? = null
+    val canPaste get() = copiedRig == clip.rig
 
     fun seek(seconds: Double) {
         time = seconds.coerceIn(0.0, clip.duration)
@@ -47,6 +50,55 @@ internal class EditorState(initial: Clip) {
 
     fun undo() = restore(past, future)
     fun redo() = restore(future, past)
+
+    fun receive(update: McpChange) {
+        val same = clip.name == update.clip.name && clip.rig == update.clip.rig
+        val target = update.time?.let { microseconds(it) / 1e6 } ?: if (same) time else 0.0
+        commit(update.clip, target)
+    }
+
+    // A pose is the complete visible rig, including unkeyed joints at their neutral transform.
+    private fun fullPose(): Map<String, Pose> {
+        val sampled = clip.sample(time)
+        return joints(clip.rig).associateWith { sampled[it] ?: Pose() }
+    }
+
+    fun copyPose() {
+        clipboard = fullPose()
+        copiedRig = clip.rig
+    }
+
+    fun pastePose() {
+        if (canPaste) replacePose(checkNotNull(clipboard))
+    }
+
+    fun mirrorPose() {
+        val mirrored = fullPose().map { (joint, pose) ->
+            val target = when {
+                joint.startsWith("Right") -> "Left" + joint.removePrefix("Right")
+                joint.startsWith("Left") -> "Right" + joint.removePrefix("Left")
+                else -> joint
+            }
+            // Reflect across the sagittal plane. XYZ rotations are axial vectors.
+            val r = pose.rotation
+            val p = pose.position
+            target to Pose(Vec(r.x, 0f - r.y, 0f - r.z), p.copy(x = 0f - p.x))
+        }.toMap()
+        replacePose(mirrored)
+    }
+
+    private fun replacePose(poses: Map<String, Pose>) {
+        val current = frame
+        val key = current?.copy(poses = poses) ?: Key(time, poses)
+        commit(clip.withKey(key, current), microseconds(time) / 1e6)
+    }
+
+    fun neighbors(): Pair<Key?, Key?> {
+        val i = clip.keyIndex(time)
+        val prev = if (i >= 0) i - 1 else -i - 2
+        val next = if (i >= 0) i + 1 else -i - 1
+        return clip.frames.getOrNull(prev) to clip.frames.getOrNull(next)
+    }
 
     private fun restore(source: ArrayDeque<Revision>, destination: ArrayDeque<Revision>) {
         val revision = source.pollLast() ?: return

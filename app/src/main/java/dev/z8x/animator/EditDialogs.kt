@@ -21,6 +21,11 @@ internal class EditDialogs(
     private val commit: (Clip, Double) -> Unit,
 ) {
     private val clip get() = state.clip
+    private var active: AlertDialog? = null
+    fun close() {
+        active?.dismiss()
+        active = null
+    }
     private val decimal = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
 
     fun metadata() {
@@ -55,7 +60,7 @@ internal class EditDialogs(
     }
 
     fun deleteKey(key: Key) {
-        AlertDialog.Builder(activity).setTitle("Delete keyframe?")
+        active = AlertDialog.Builder(activity).setTitle("Delete keyframe?")
             .setMessage("Remove the pose and all markers at "+seconds(key.time)+" s?")
             .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ ->
                 commit(clip.copy(frames = clip.frames - key), key.time)
@@ -86,7 +91,7 @@ internal class EditDialogs(
         }
         if (frame.markers.isEmpty()) return edit(0)
         val labels = frame.markers.map { it.name + if (it.value.isEmpty()) "" else "  ·  " + it.value } + "+ Add marker"
-        AlertDialog.Builder(activity).setTitle("Markers at "+seconds(frame.time)+" s")
+        active = AlertDialog.Builder(activity).setTitle("Markers at "+seconds(frame.time)+" s")
             .setItems(labels.toTypedArray()) { _, which -> edit(which) }.show()
     }
 
@@ -145,6 +150,7 @@ internal class EditDialogs(
                 .setPositiveButton("Save", null).setNegativeButton("Cancel", null)
             if (remove != null) builder.setNeutralButton("Delete") { _, _ -> remove() }
             val dialog = builder.show()
+            active = dialog
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 try {
                     save()

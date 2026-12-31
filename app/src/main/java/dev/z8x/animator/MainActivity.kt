@@ -22,6 +22,14 @@ import androidx.core.view.WindowInsetsCompat
 class MainActivity : Activity() {
     private lateinit var documents: Documents
     private lateinit var editor: Editor
+    private lateinit var avatars: AvatarController
+    private lateinit var props: PropController
+    private var started = false
+    private var pickerResult: Pair<Int, Uri?>? = null
+    private val receive: (McpChange) -> Unit = {
+        props.close()
+        editor.receive(it)
+    }
     private lateinit var updater: Updater
     private var resumed = false
     private var serverDialog: AlertDialog? = null
@@ -41,15 +49,24 @@ class MainActivity : Activity() {
         root.addView(ProgressBar(this), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
         setContentView(root)
         documents.restore { clip ->
-            editor = Editor(this, clip, documents::autosave, ::menu, ::export)
+            editor = Editor(this, clip, documents::autosave, documents::checkpoint, ::menu, ::export, ::switchRig)
+            avatars = AvatarController(this, editor::setAvatar, ::message)
+            avatars.restoreState(savedInstanceState)
+            props = PropController(this, editor::previewProp, editor::attachProp, ::message)
             root.removeAllViews()
             root.addView(editor.view)
+            avatars.restore()
+            props.restore(editor::loadProp)
+            if (started) McpService.observe(receive)
+            pickerResult?.let { deliverResult(it.first, it.second) }
+            pickerResult = null
             if (resumed) editor.onResume()
         }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         documents.saveState(outState)
+        if (::avatars.isInitialized) avatars.saveState(outState)
         super.onSaveInstanceState(outState)
     }
 
@@ -70,6 +87,8 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        started = true
+        if (::editor.isInitialized) McpService.observe(receive)
         McpService.onStateChange = { _, error ->
             updateServerDialog()
             if (error != null) message(error)
@@ -78,11 +97,15 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        started = false
+        McpService.detach(receive)
         McpService.onStateChange = null
         super.onStop()
     }
 
     override fun onDestroy() {
+        if (::avatars.isInitialized) avatars.destroy()
+        if (::props.isInitialized) props.destroy()
         serverDialog?.dismiss()
         updater.onDestroy()
         super.onDestroy()
@@ -103,16 +126,33 @@ class MainActivity : Activity() {
         }
         choices("Z8X   •   ${BuildConfig.VERSION_NAME}", listOf(
             "New animation", "Open JSON…", "Open from library", "Save to library",
-            "MCP server   •   $status", "Connect to local server", "Check for updates",
+            "Load Roblox Avatar", "Attach Prop",
+            "MCP server   •   $status", "AI Activity Bar   •   "+if (editor.activityVisible) "On" else "Off",
+            "Recover draft before MCP edits", "Connect to local server", "Check for updates",
         )) { index ->
             when (index) {
                 0 -> choosePreset()
                 1 -> documents.importJson()
                 2 -> browse()
                 3 -> save()
-                4 -> serverSettings()
-                5 -> connect()
-                6 -> updater.check(manual = true)
+                4 -> avatars.show()
+                5 -> props.show(editor.clip.prop, editor.clip.rig)
+                6 -> serverSettings()
+                7 -> editor.toggleActivity()
+                8 -> documents.recover(::open)
+                9 -> connect()
+                10 -> updater.check(manual = true)
+            }
+        }
+    }
+
+    private fun switchRig() {
+        val source = editor.clip
+        documents.otherRig(source.rig) { draft ->
+            // An incoming edit may have moved us to a different clip during disk I/O.
+            if (editor.clip === source) {
+                props.close()
+                editor.open(draft)
             }
         }
     }
@@ -129,11 +169,18 @@ class MainActivity : Activity() {
     }
 
     private fun open(clip: Clip) {
-        if (editor.clip == clip) return
+        val source = editor.clip
+        if (source == clip) return
         AlertDialog.Builder(this).setTitle("Open ${clip.name}?")
-            .setMessage("This replaces your autosaved draft, ${editor.clip.name}. Save it to the library first to keep a copy.")
+            .setMessage("This replaces your ${clip.rig} draft. Save that draft to the library first to keep a copy.")
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Open") { _, _ -> editor.open(clip) }.show()
+            .setPositiveButton("Open") { _, _ ->
+                if (editor.clip !== source) message("The active animation changed. Open your selection again.")
+                else {
+                    props.close()
+                    editor.open(clip)
+                }
+            }.show()
     }
 
     private fun export() {
@@ -148,7 +195,13 @@ class MainActivity : Activity() {
     @Deprecated("Platform document picker callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        documents.result(requestCode, if (resultCode == RESULT_OK) data?.data else null, ::open)
+        val uri = if (resultCode == RESULT_OK) data?.data else null
+        if (::editor.isInitialized) deliverResult(requestCode, uri) else pickerResult = requestCode to uri
+    }
+
+    private fun deliverResult(requestCode: Int, uri: Uri?) {
+        if (avatars.result(requestCode, uri)) return
+        if (!props.result(requestCode, uri, editor.clip.prop, editor.clip.rig)) documents.result(requestCode, uri, ::open)
     }
 
     private fun connect() {
@@ -188,7 +241,8 @@ class MainActivity : Activity() {
 
     private fun serverSettings() {
         serverDialog = AlertDialog.Builder(this).setTitle("Z8X MCP server")
-            .setMessage("${McpService.ENDPOINT}\n\nWhile enabled, other apps on this device can read and edit the Z8X library. Your draft stays private. Use Save to library to share it.")
+            .setMessage("${McpService.ENDPOINT}\n\nOther apps on this device can read and edit the library while enabled. " +
+                "Saved MCP changes open live in the editor. Undo restores the draft only. Use Save to library to share your edits.")
             .setNegativeButton("Done", null).setPositiveButton("Enable", null)
             .setOnDismissListener { serverDialog = null }.show()
         updateServerDialog()

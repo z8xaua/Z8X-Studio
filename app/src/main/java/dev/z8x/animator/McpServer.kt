@@ -30,6 +30,9 @@ class McpServer(
     version: String = "1.0.0",
 ) : Closeable {
     private val tools = McpTools(ClipLibrary(directory), preset)
+    internal var onSaved: ((McpChange) -> Unit)?
+        get() = tools.onSaved
+        set(value) { tools.onSaved = value }
     private val info = rpcObject("name" to "Z8X", "version" to version)
     private val listener = ServerSocket()
     private val clients = ConcurrentHashMap.newKeySet<Socket>()

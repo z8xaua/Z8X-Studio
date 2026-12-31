@@ -4,43 +4,83 @@ import android.opengl.Matrix
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
-private const val SHELL = 0xE8EFF6
-private const val ALLOY = 0x96ACC2
-private const val DARK = 0x304159
-private const val JOINT = 0x1A2535
-private const val GLASS = 0x0A1625
-private const val CYAN = 0x40E8FC
-
-internal const val VERTEX_FLOATS = 10 // xyz, normal, sRGB and emissive fraction
+internal const val VERTEX_FLOATS = 8 // position, normal and classic clothing UV
 internal fun vertexBuffer(floats: Int): FloatBuffer =
     ByteBuffer.allocateDirect(floats * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
 
-/** Each panel is a solid with six faces, twelve edge bevels and eight corner caps. */
-internal class Panel(
-    x: Float, y: Float, z: Float, w: Float, h: Float, d: Float,
-    private val paint: Int, bevel: Float = .078f,
-) {
+/** Rows on the 585 × 559 classic clothing template. The front of the rig faces -Z. */
+internal class ClothingUV(name: String) {
+    val torso = name.endsWith("Torso")
+    private val right = name.startsWith("Right")
+    private val first = when {
+        name == "LowerTorso" -> 96
+        name.endsWith("Hand") || name.endsWith("Foot") -> 91
+        "Lower" in name -> 52
+        else -> 0
+    }
+    private val last = when {
+        name == "UpperTorso" -> 96
+        "Upper" in name -> 52
+        "Lower" in name && !torso -> 91
+        else -> 128
+    }
+
+    // Each face samples inside its own island, including the bevels. Internal joint caps
+    // extend the adjacent row instead of repeating the top of the shoulder or the sole.
+    fun put(out: FloatBuffer, axis: Int, positive: Boolean, x: Float, y: Float, z: Float) {
+        val front = if (torso) 231 else if (right) 217 else 308
+        val row = if (torso) 74 else 355
+        val col = when (axis) {
+            0 -> if (positive) {
+                if (torso) 165 else if (right) 151 else 506
+            } else {
+                if (torso) 361 else if (right) 19 else 374
+            }
+            2 -> if (!positive) front else if (torso) 427 else if (right) 85 else 440
+            else -> front
+        }
+        val u = when (axis) {
+            0 -> if (positive) 1f - z else z
+            2 -> if (positive) x else 1f - x
+            else -> 1f - x
+        }
+        val v = when {
+            axis == 1 && positive && first == 0 -> row - 66f + (1f - z) * 63f
+            axis == 1 && !positive && last == 128 -> row + 130f + z * 63f
+            else -> row + first + (1f - y) * (last - first - 1)
+        }
+        val width = if (torso && axis != 0) 128 else 64
+        out.put((col + .5f + u * (width - 1)) / 585f).put((v + .5f) / 559f)
+    }
+}
+
+/** Generate the neutral mannequin in joint space. Box extents are also the tap targets. */
+internal class Panel(x: Float, y: Float, z: Float, w: Float, h: Float, d: Float) {
     private val center = floatArrayOf(x, y, z)
     private val half = floatArrayOf(w * .5f, h * .5f, d * .5f)
-    private val radius = min(bevel, minOf(w, h, d) * .34f)
 
-    fun write(out: FloatBuffer) {
+    fun block(uv: ClothingUV): FloatBuffer {
+        val out = vertexBuffer((6 * 6 + 12 * 6 + 8 * 3) * VERTEX_FLOATS)
         val corner = FloatArray(3)
         val normal = FloatArray(3)
+        val bevel = min(.055f, half[1] * .25f)
         fun vertex(face: Int) {
+            val axis = normal.indices.maxBy { abs(normal[it]) }
             for (i in 0..2) {
-                val distance = if (face == i) half[i] else half[i] - radius
+                val distance = if (face == i) half[i] else half[i] - bevel
                 out.put(center[i] + corner[i] * distance)
             }
             out.put(normal)
-            out.put((paint shr 16) / 255f).put((paint shr 8 and 255) / 255f).put((paint and 255) / 255f)
-            out.put(if (paint == CYAN) 1f else 0f)
+            uv.put(out, axis, normal[axis] > 0f, (1 + corner[0]) / 2, (1 + corner[1]) / 2, (1 + corner[2]) / 2)
         }
-        // For each axis, build its two flat faces and the four bevels parallel to it.
+        // Give each bevel its own face island, avoiding interpolation across the atlas.
         for (a in 0..2) {
             val b = (a + 1) % 3
             val c = (a + 2) % 3
@@ -73,9 +113,36 @@ internal class Panel(
             corner.copyInto(normal)
             for (i in 0..2) vertex(i)
         }
+        out.rewind()
+        return out
     }
 
-    /** Slab intersection in joint space. Keep the closest visible hit under a tap. */
+    /** Smooth turned head with a rounded lip at the crown and chin. */
+    fun head(): FloatBuffer {
+        val segments = 32
+        val bands = 9
+        val out = vertexBuffer(segments * bands * 6 * VERTEX_FLOATS)
+        val radius = .145f
+        fun vertex(i: Int, band: Int) {
+            val angle = (i.toFloat() / segments - .5f) * (2 * PI).toFloat()
+            val lower = band < 5
+            val plane = (if (lower) band - 4 else band - 5) * (PI / 6).toFloat()
+            val cap = band == 0 || band == bands
+            val radial = if (cap) 0f else cos(plane)
+            val vertical = if (cap) (if (lower) -1f else 1f) else sin(plane)
+            val r = if (cap) 0f else half[0] - radius * (1f - radial)
+            val h = (half[1] - radius) * (if (lower) -1f else 1f) + vertical * radius
+            out.put(r * sin(angle)).put(center[1] + h).put(-r * cos(angle))
+            out.put(radial * sin(angle)).put(vertical).put(-radial * cos(angle))
+            out.put(angle * half[0]).put(h)
+        }
+        for (i in 0 until segments) for (b in 0 until bands) {
+            for (v in quad) vertex(i + (v and 1), b + (v shr 1))
+        }
+        out.rewind()
+        return out
+    }
+
     fun hit(origin: FloatArray, direction: FloatArray, padding: Float): Float {
         var near = 0f
         var far = Float.POSITIVE_INFINITY
@@ -96,31 +163,30 @@ internal class Panel(
     }
 
     companion object {
-        const val VERTICES = 6 * 6 + 12 * 6 + 8 * 3
         private val signs = floatArrayOf(-1f, 1f)
         private val quad = intArrayOf(0, 1, 2, 2, 1, 3)
     }
 }
 
-internal class RigPart(
-    val name: String, private val parent: RigPart?, private val pivot: Vec,
-    private vararg val panels: Panel,
-) {
+// Android post-multiplies, matching the export's CFrame.Angles Rx * Ry * Rz.
+internal fun FloatArray.rotateXYZ(r: Vec) {
+    if (r.x != 0f) Matrix.rotateM(this, 0, r.x, 1f, 0f, 0f)
+    if (r.y != 0f) Matrix.rotateM(this, 0, r.y, 0f, 1f, 0f)
+    if (r.z != 0f) Matrix.rotateM(this, 0, r.z, 0f, 0f, 1f)
+}
+
+internal class RigPart(val name: String, val parent: RigPart?, val pivot: Vec, private val panel: Panel) {
     val world = FloatArray(16)
-    val vertices = vertexBuffer(panels.size * Panel.VERTICES * VERTEX_FLOATS).also { buffer ->
-        for (panel in panels) panel.write(buffer)
-        buffer.rewind()
-    }
+    val head = name == "Head"
+    val shirt = name.endsWith("Torso") || name.endsWith("Arm") || name.endsWith("Hand")
+    val pants = name.endsWith("Torso") || name.endsWith("Leg") || name.endsWith("Foot")
+    val vertices = if (head) panel.head() else panel.block(ClothingUV(name))
 
     fun pose(pose: Pose?) {
         if (parent == null) Matrix.setIdentityM(world, 0) else parent.world.copyInto(world)
         val p = pose?.position
         Matrix.translateM(world, 0, pivot.x + (p?.x ?: 0f), pivot.y + (p?.y ?: 0f), pivot.z + (p?.z ?: 0f))
-        // Android post-multiplies, matching the bridge's CFrame.Angles Rx * Ry * Rz.
-        val r = pose?.rotation ?: return
-        if (r.x != 0f) Matrix.rotateM(world, 0, r.x, 1f, 0f, 0f)
-        if (r.y != 0f) Matrix.rotateM(world, 0, r.y, 0f, 1f, 0f)
-        if (r.z != 0f) Matrix.rotateM(world, 0, r.z, 0f, 0f, 1f)
+        pose?.let { world.rotateXYZ(it.rotation) }
     }
 
     fun hit(eye: FloatArray, ray: FloatArray, padding: Float): Float {
@@ -132,76 +198,53 @@ internal class RigPart(
             origin[axis] += element * (eye[i] - world[12 + i])
             direction[axis] += element * ray[i]
         }
-        return panels.minOf { it.hit(origin, direction, padding) }
+        return panel.hit(origin, direction, padding)
     }
 }
 
-/** Pivots and link lengths use unscaled studs. */
+/** Keep the animation skeleton separate from the dimensions of its visible blocks. */
 internal class RigGeometry(val rig: String) {
     val parts = ArrayList<RigPart>(15)
     val feet = ArrayList<RigPart>(2)
+    val chest: RigPart
+    val head: RigPart
 
-    private fun part(name: String, parent: RigPart?, offset: Vec, vararg panels: Panel): RigPart =
-        RigPart(name, parent, offset, *panels).also { parts.add(it) }
+    private fun part(name: String, parent: RigPart?, offset: Vec, panel: Panel): RigPart =
+        RigPart(name, parent, offset, panel).also { parts.add(it) }
+
+    fun pose(poses: Map<String, Pose>) {
+        for (part in parts) part.pose(poses[part.name])
+    }
 
     init {
         val classic = rig == "R6"
         val pelvis = if (classic) null else part("LowerTorso", null, Vec(y = 2f),
-            Panel(0f, .23f, 0f, 1.69f, .55f, .88f, DARK),
-            Panel(0f, .31f, -.45f, 1.39f, .25f, .09f, ALLOY),
-            Panel(0f, .31f, -.51f, .37f, .19f, .06f, JOINT),
-            Panel(0f, .31f, -.545f, .20f, .052f, .025f, CYAN))
-        val y = if (classic) 0f else .5f
-        val chest = part(if (classic) "Torso" else "UpperTorso", pelvis, Vec(y = if (classic) 3f else .5f),
-            Panel(0f, if (classic) 0f else .75f, 0f, if (classic) 1.93f else 1.76f,
-                if (classic) 1.94f else 1.43f, .93f, SHELL, .115f),
-            Panel(0f, y + .43f, -.46f, 1.43f, .49f, .11f, DARK),
-            Panel(0f, y + .43f, -.523f, .76f, .074f, .037f, CYAN),
-            Panel(0f, y - .025f, .46f, 1.27f, .29f, .12f, DARK),
-            Panel(0f, y - .025f, .528f, .48f, .06f, .037f, CYAN))
-        part("Head", chest, Vec(y = y + 1f),
-            Panel(0f, .05f, 0f, .61f, .24f, .59f, JOINT),
-            Panel(0f, .56f, 0f, 1.22f, .94f, 1.01f, SHELL, .15f),
-            Panel(0f, .55f, -.473f, 1.085f, .495f, .225f, GLASS, .11f),
-            Panel(-.214f, .55f, -.594f, .093f, .20f, .046f, CYAN),
-            Panel(.214f, .55f, -.594f, .093f, .20f, .046f, CYAN),
-            Panel(-.604f, .535f, 0f, .09f, .35f, .38f, DARK),
-            Panel(.604f, .535f, 0f, .09f, .35f, .38f, DARK))
+            Panel(0f, .25f, 0f, 1.91f, .49f, .94f))
+        chest = if (classic) part("Torso", null, Vec(y = 3f), Panel(0f, 0f, 0f, 1.96f, 1.97f, .97f))
+            else part("UpperTorso", pelvis, Vec(y = .5f), Panel(0f, .75f, 0f, 1.93f, 1.47f, .96f))
+        head = part("Head", chest, Vec(y = if (classic) 1f else 1.5f),
+            Panel(0f, .515f, 0f, 1.17f, .99f, 1.17f))
         for (sign in floatArrayOf(-1f, 1f)) {
             val side = if (sign < 0) "Left" else "Right"
             if (classic) {
-                part("$side Arm", chest, Vec(1.5f * sign, .6f),
-                    Panel(0f, -.6f, 0f, .93f, 1.96f, .94f, SHELL),
-                    Panel(0f, -1.16f, 0f, .95f, .19f, .96f, DARK),
-                    Panel(0f, -1.16f, -.484f, .44f, .06f, .035f, CYAN))
-                feet += part("$side Leg", chest, Vec(.5f * sign, -1f),
-                    Panel(0f, -.98f, 0f, .93f, 1.9f, .95f, ALLOY),
-                    Panel(0f, -1.82f, 0f, .95f, .36f, .99f, DARK))
+                // Stock R6 Motor6Ds rotate about the torso edges. The blocks are
+                // centered half a stud outside (arms) or inside (legs) those pivots.
+                part("$side Arm", chest, Vec(sign, .5f), Panel(.5f * sign, -.5f, 0f, .94f, 1.97f, .96f))
+                feet += part("$side Leg", chest, Vec(sign, -1f), Panel(-.5f * sign, -1f, 0f, .95f, 2f, .96f))
                 continue
             }
             val upper = part(side + "UpperArm", chest, Vec(1.3f * sign, 1.1f),
-                Panel(-.17f * sign, .02f, 0f, .59f, .52f, .55f, JOINT),
-                Panel(0f, -.223f, 0f, .72f, 1.125f, .8f, SHELL),
-                Panel(.354f * sign, .02f, 0f, .06f, .15f, .48f, DARK),
-                Panel(.388f * sign, .02f, 0f, .024f, .056f, .30f, CYAN))
+                Panel(.14f * sign, -.23f, 0f, .90f, 1.21f, .94f))
             val lower = part(side + "LowerArm", upper, Vec(y = -.85f),
-                Panel(0f, -.01f, 0f, .55f, .4f, .59f, JOINT),
-                Panel(0f, -.4f, 0f, .675f, .69f, .74f, ALLOY),
-                Panel(0f, -.62f, -.37f, .37f, .056f, .045f, CYAN))
+                Panel(.14f * sign, -.4f, 0f, .89f, .77f, .93f))
             part(side + "Hand", lower, Vec(y = -.8f),
-                Panel(0f, .02f, 0f, .45f, .3f, .51f, JOINT),
-                Panel(0f, -.155f, -.026f, .6f, .385f, .68f, SHELL))
+                Panel(.14f * sign, -.155f, -.015f, .85f, .30f, .88f))
             val thigh = part(side + "UpperLeg", pelvis, Vec(x = .5f * sign),
-                Panel(0f, .01f, 0f, .62f, .34f, .63f, JOINT),
-                Panel(0f, -.5f, 0f, .815f, .91f, .84f, ALLOY))
+                Panel(0f, -.50f, 0f, .93f, .97f, .94f))
             val shin = part(side + "LowerLeg", thigh, Vec(y = -1f),
-                Panel(0f, -.015f, 0f, .645f, .4f, .69f, JOINT),
-                Panel(0f, -.417f, 0f, .77f, .72f, .78f, SHELL),
-                Panel(0f, -.063f, -.379f, .52f, .25f, .115f, DARK))
+                Panel(0f, -.36f, 0f, .92f, .69f, .92f))
             feet += part(side + "Foot", shin, Vec(y = -1f),
-                Panel(0f, .224f, 0f, .58f, .24f, .59f, JOINT),
-                Panel(0f, .145f, -.035f, .76f, .29f, .992f, DARK),
-                Panel(0f, .135f, -.534f, .41f, .054f, .035f, CYAN))
+                Panel(0f, .1325f, -.025f, .92f, .265f, .97f))
         }
     }
 }

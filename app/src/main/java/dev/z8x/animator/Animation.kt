@@ -7,26 +7,44 @@ import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.round
 
-private val classic = mapOf(
-    "Torso" to "HumanoidRootPart", "Head" to "Torso",
-    "Left Arm" to "Torso", "Right Arm" to "Torso",
-    "Left Leg" to "Torso", "Right Leg" to "Torso",
+// A KeyframeSequence Pose is named after Motor6D.Part1. The joint's own name
+// is displayed in the picker and documented alongside the exported hierarchy.
+internal data class Motor(val parent: String, val name: String)
+
+private val classic = linkedMapOf(
+    "Torso" to Motor("HumanoidRootPart", "RootJoint"),
+    "Head" to Motor("Torso", "Neck"),
+    "Left Arm" to Motor("Torso", "Left Shoulder"),
+    "Right Arm" to Motor("Torso", "Right Shoulder"),
+    "Left Leg" to Motor("Torso", "Left Hip"),
+    "Right Leg" to Motor("Torso", "Right Hip"),
 )
-private val articulated = mapOf(
-    "LowerTorso" to "HumanoidRootPart", "UpperTorso" to "LowerTorso", "Head" to "UpperTorso",
-    "LeftUpperArm" to "UpperTorso", "LeftLowerArm" to "LeftUpperArm", "LeftHand" to "LeftLowerArm",
-    "RightUpperArm" to "UpperTorso", "RightLowerArm" to "RightUpperArm", "RightHand" to "RightLowerArm",
-    "LeftUpperLeg" to "LowerTorso", "LeftLowerLeg" to "LeftUpperLeg", "LeftFoot" to "LeftLowerLeg",
-    "RightUpperLeg" to "LowerTorso", "RightLowerLeg" to "RightUpperLeg", "RightFoot" to "RightLowerLeg",
+private val articulated = linkedMapOf(
+    "LowerTorso" to Motor("HumanoidRootPart", "Root"),
+    "UpperTorso" to Motor("LowerTorso", "Waist"),
+    "Head" to Motor("UpperTorso", "Neck"),
+    "LeftUpperArm" to Motor("UpperTorso", "LeftShoulder"),
+    "LeftLowerArm" to Motor("LeftUpperArm", "LeftElbow"),
+    "LeftHand" to Motor("LeftLowerArm", "LeftWrist"),
+    "RightUpperArm" to Motor("UpperTorso", "RightShoulder"),
+    "RightLowerArm" to Motor("RightUpperArm", "RightElbow"),
+    "RightHand" to Motor("RightLowerArm", "RightWrist"),
+    "LeftUpperLeg" to Motor("LowerTorso", "LeftHip"),
+    "LeftLowerLeg" to Motor("LeftUpperLeg", "LeftKnee"),
+    "LeftFoot" to Motor("LeftLowerLeg", "LeftAnkle"),
+    "RightUpperLeg" to Motor("LowerTorso", "RightHip"),
+    "RightLowerLeg" to Motor("RightUpperLeg", "RightKnee"),
+    "RightFoot" to Motor("RightLowerLeg", "RightAnkle"),
 )
 
-internal fun parents(rig: String) = when (rig) {
+internal fun motors(rig: String): Map<String, Motor> = when (rig) {
     "R6" -> classic
     "R15" -> articulated
     else -> throw IllegalArgumentException("Choose R6 or R15.")
 }
 
-fun joints(rig: String): List<String> = parents(rig).keys.toList()
+internal fun parents(rig: String) = motors(rig).mapValues { it.value.parent }
+fun joints(rig: String): List<String> = motors(rig).keys.toList()
 
 private val clipName = Regex("[A-Za-z0-9][A-Za-z0-9 _-]{0,63}")
 private val priorities = setOf("Idle", "Core", "Movement", "Action", "Action2", "Action3", "Action4")
@@ -77,7 +95,7 @@ data class Clip(
         require(clipName.matches(name)) {
             "Use 1–64 letters, digits, spaces, underscores or hyphens. Start with a letter or digit."
         }
-        val parts = parents(rig)
+        val parts = motors(rig)
         require(priority in priorities) { "Unknown animation priority: $priority" }
         require(fps in 1..1000) { "FPS must be between 1 and 1000." }
         prop?.run {

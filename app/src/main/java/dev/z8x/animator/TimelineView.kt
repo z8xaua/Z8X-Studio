@@ -6,82 +6,149 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.os.Bundle
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.SeekBar
+import kotlin.math.abs
 import kotlin.math.max
 
-/** Diamonds are poses, amber ticks are events. The thumb snaps to nearby keys on release. */
-internal class TimelineView(context: Context, private val model: EditorState, private val seek: (Double) -> Unit) :
-    View(context) {
-    private val density = resources.displayMetrics.density
-    private val pen = Paint(Paint.ANTI_ALIAS_FLAG)
+/** At 1x the entire clip is visible. Pinch around a key, then scrub or step between keys. */
+internal class TimelineView(context: Context, private val model: EditorState, private val seek: (Double) -> Unit) : View(context) {
+    private val dp = resources.displayMetrics.density
+    private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 10 * dp }
     private val diamond = Path().apply {
-        moveTo(0f, -4f * density)
-        lineTo(4f * density, 0f)
-        lineTo(0f, 4f * density)
-        lineTo(-4f * density, 0f)
+        moveTo(0f, -4f * dp)
+        lineTo(4f * dp, 0f)
+        lineTo(0f, 4f * dp)
+        lineTo(-4f * dp, 0f)
         close()
     }
-    private val start = 12f * density
+    private val start = 12f * dp
     private val span get() = max(1f, width - 2 * start)
+    private val duration get() = model.clip.duration.takeIf { it > 0.0 } ?: 1.0
+    private var zoom = 1.0
+    private var left = 0.0
+    private val window get() = duration / zoom
+    private val right get() = left + window
+    private fun x(time: Double) = start + span * ((time - left) / window).toFloat()
+    private fun at(x: Float) = left + ((x - start) / span).coerceIn(0f, 1f) * window
+    private fun pan(time: Double) { left = time.coerceIn(0.0, duration - window) }
+    private var multiTouch = false
+    private var anchor = 0.0
+    private val pinch = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+            anchor = at(detector.focusX)
+            return true
+        }
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            zoom = (zoom * detector.scaleFactor).coerceIn(1.0, max(1.0, duration / .025))
+            pan(left + anchor - at(detector.focusX))
+            invalidate()
+            return true
+        }
+    }).apply { isQuickScaleEnabled = false }
 
     init {
         isFocusable = true
-        contentDescription = "Animation timeline in seconds"
+        contentDescription = "Timeline in seconds. Drag to scrub, pinch to zoom, tap a flag to select a marker."
+    }
+
+    fun resetZoom() {
+        zoom = 1.0
+        left = 0.0
+        invalidate()
+    }
+
+    fun followCursor() {
+        if (!multiTouch) {
+            zoom = zoom.coerceAtMost(max(1.0, duration / .025))
+            if (model.time < left || model.time > right) pan(model.time - window / 2) else pan(left)
+        }
+        invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val duration = model.clip.duration.takeIf { it > 0.0 } ?: 1.0
-        val y = height * 0.57f
-        val cursorX = start + span * (model.time / duration).toFloat()
-        pen.strokeWidth = density
-        pen.color = 0xff445167.toInt()
-        for (index in 0..40) {
-            val x = start + span * index / 40f
-            val length = if (index % 5 == 0) 7f else 3f
-            canvas.drawLine(x, y + 7f * density, x, y + (7f + length) * density, pen)
+        val y = height * .52f
+        val cursor = x(model.time)
+        pen.color = 0xff425068.toInt()
+        pen.strokeWidth = dp
+        for (i in 0..20) {
+            val px = start + span * i / 20f
+            canvas.drawLine(px, y + 7 * dp, px, y + (if (i % 5 == 0) 12 else 9) * dp, pen)
+            if (i % 5 == 0) {
+                pen.textAlign = when (i) { 0 -> Paint.Align.LEFT; 20 -> Paint.Align.RIGHT; else -> Paint.Align.CENTER }
+                pen.color = 0xffa5b6ce.toInt()
+                canvas.drawText(seconds(left + window * i / 20, if (window < 1) 3 else 2), px, height - 3 * dp, pen)
+                pen.color = 0xff425068.toInt()
+            }
         }
-        pen.strokeWidth = 2 * density
+        pen.strokeWidth = 2 * dp
         canvas.drawLine(start, y, start + span, y, pen)
         pen.color = 0xff42dcf5.toInt()
-        canvas.drawLine(start, y, cursorX, y, pen)
+        canvas.drawLine(start, y, cursor.coerceIn(start, start + span), y, pen)
+        var labelEnd = -Float.MAX_VALUE
+        var lastDiamond = -Float.MAX_VALUE
+        pen.textAlign = Paint.Align.LEFT
         for (key in model.clip.frames) {
-            val x = start + span * (key.time / duration).toFloat()
-            canvas.save()
-            canvas.translate(x, y)
+            if (key.time < left) continue
+            if (key.time > right + 1e-8) break
+            val px = x(key.time)
             if (key.markers.isNotEmpty()) {
-                pen.color = 0xffffa34b.toInt()
-                canvas.drawLine(0f, -7 * density, 0f, -15 * density, pen)
-                canvas.drawCircle(0f, -15 * density, 3 * density, pen)
+                pen.color = 0xffffad59.toInt()
+                canvas.drawLine(px, y - 7 * dp, px, 10 * dp, pen)
+                canvas.drawCircle(px, 10 * dp, 3 * dp, pen)
+                val name = key.markers.first().name.take(16)
+                val len = pen.measureText(name)
+                val startX = if (px + len + 8 * dp < width) px + 6 * dp else px - len - 6 * dp
+                if (startX >= 0 && startX > labelEnd) {
+                    canvas.drawText(name, startX, 13 * dp, pen)
+                    labelEnd = startX + len + 8 * dp
+                }
             }
-            pen.color = 0xffcfdbf1.toInt()
+            if (px - lastDiamond < 3 * dp) continue
+            canvas.save()
+            canvas.translate(px, y)
+            pen.color = 0xffc8d7ec.toInt()
             canvas.drawPath(diamond, pen)
             canvas.restore()
+            lastDiamond = px
         }
-        pen.color = 0xff42dcf5.toInt()
-        canvas.drawLine(cursorX, 5 * density, cursorX, height - 2 * density, pen)
-        canvas.drawCircle(cursorX, y, 6 * density, pen)
-        pen.color = 0xff0c1220.toInt()
-        canvas.drawCircle(cursorX, y, 2.5f * density, pen)
+        if (cursor in start..(start + span)) {
+            pen.color = 0xff42dcf5.toInt()
+            canvas.drawLine(cursor, 17 * dp, cursor, y + 12 * dp, pen)
+            canvas.drawCircle(cursor, y, 6 * dp, pen)
+            pen.color = 0xff0c1220.toInt()
+            canvas.drawCircle(cursor, y, 2.5f * dp, pen)
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val clip = model.clip
-        val time = ((event.x - start) / span).coerceIn(0f, 1f) * clip.duration
+        pinch.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                multiTouch = false
                 parent.requestDisallowInterceptTouchEvent(true)
-                seek(time)
             }
-            MotionEvent.ACTION_MOVE -> seek(time)
+            MotionEvent.ACTION_POINTER_DOWN -> multiTouch = true
+            MotionEvent.ACTION_MOVE -> if (!multiTouch) seek(at(event.x))
             MotionEvent.ACTION_UP -> {
                 parent.requestDisallowInterceptTouchEvent(false)
-                seek(clip.snap(time, clip.duration * 6 * density / span))
-                performClick()
+                if (!multiTouch) {
+                    val time = at(event.x)
+                    val marker = if (event.y < 20 * dp) model.clip.frames.asSequence()
+                        .filter { it.markers.isNotEmpty() && it.time in left..right }
+                        .minByOrNull { abs(it.time - time) }?.takeIf { abs(x(it.time) - event.x) < 22 * dp } else null
+                    seek(marker?.time ?: model.clip.snap(time, window * 8 * dp / span))
+                    performClick()
+                }
+                multiTouch = false
             }
-            MotionEvent.ACTION_CANCEL -> parent.requestDisallowInterceptTouchEvent(false)
+            MotionEvent.ACTION_CANCEL -> {
+                parent.requestDisallowInterceptTouchEvent(false)
+                multiTouch = false
+            }
         }
         return true
     }

@@ -4,11 +4,33 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
 
-/** A stateless tool call changes only the named library. The open draft remains independent. */
+/** The immutable snapshot is published only after the named file is committed. */
+internal data class McpChange(val clip: Clip, val action: String, val time: Double?, val joint: String?)
+
 internal class McpTools(
     private val library: ClipLibrary,
     private val preset: (String, String) -> Clip,
 ) {
+    @Volatile var onSaved: ((McpChange) -> Unit)? = null
+
+    private fun publish(clip: Clip, tool: String, args: JSONObject) {
+        val notify = onSaved ?: return
+        val joint = args.optJSONObject("poses")?.keys()?.asSequence()?.singleOrNull()
+        val time = when {
+            args.has("new_time") -> args.getDouble("new_time")
+            args.has("time") -> args.getDouble("time")
+            else -> null
+        }
+        val action = when (tool) {
+            "create_sequence" -> "Created "+clip.name
+            "add_keyframe", "edit_keyframe" -> "Updated "+(joint ?: "pose")+" at "+(microseconds(time!!) / 1e6)+" s"
+            "delete_keyframe" -> "Removed keyframe"
+            "add_marker", "edit_marker", "delete_marker" -> "Updated markers in "+clip.name
+            else -> "Saved "+clip.name
+        }
+        notify(McpChange(clip, action, time, joint))
+    }
+
     fun call(tool: String, args: JSONObject): JSONObject {
         McpSchema.validate(tool, args)
         when (tool) {
@@ -27,7 +49,7 @@ internal class McpTools(
             "export_json" -> return rpcObject("sequence" to library.load(name).toJson())
             "export_luau" -> return script(library.load(name))
         }
-        val saved = library.edit(name) { current ->
+        val saved = library.edit(name, { publish(it, tool, args) }) { current ->
             when {
                 tool == "create_sequence" -> {
                     require(current == null) { "Sequence $name already exists." }

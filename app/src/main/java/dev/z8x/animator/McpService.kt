@@ -27,6 +27,25 @@ class McpService : Service() {
         var state = State.OFF
             private set
         internal var onStateChange: ((State, String?) -> Unit)? = null
+        // Main-thread only. Keep the latest committed snapshot through picker trips and rotation.
+        private var pending: McpChange? = null
+        private var observer: ((McpChange) -> Unit)? = null
+
+        internal fun observe(callback: (McpChange) -> Unit) {
+            observer = callback
+            val update = pending ?: return
+            pending = null
+            callback(update)
+        }
+
+        internal fun detach(callback: (McpChange) -> Unit) {
+            if (observer === callback) observer = null
+        }
+
+        private fun present(update: McpChange) {
+            val callback = observer
+            if (callback == null) pending = update else callback(update)
+        }
     }
 
     private var server: McpServer? = null
@@ -72,6 +91,7 @@ class McpService : Service() {
             report(State.STARTING)
             val app = applicationContext
             val listener = McpServer(filesDir.resolve("library"), app::preset, version = BuildConfig.VERSION_NAME)
+            listener.onSaved = { update -> main.post { present(update) } }
             server = listener
             worker.execute {
                 val result = runCatching { listener.start() }

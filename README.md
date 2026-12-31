@@ -1,5 +1,9 @@
+[![Download Latest APK](https://img.shields.io/badge/Download-Latest%20APK-00C853?style=for-the-badge&logo=android&logoColor=white)](https://github.com/z8xaua/Z8X-Studio/releases/latest)
+![Latest Release](https://img.shields.io/github/v/release/z8xaua/Z8X-Studio?style=for-the-badge&color=00b4d8)
+![Downloads](https://img.shields.io/github/downloads/z8xaua/Z8X-Studio/total?style=for-the-badge&color=ff9f1c)
+
 <p align="center"><img src="docs/z8x.png" width="144" alt="Z8X"></p>
-<h1 align="center">Z8X</h1>
+<h1 align="center">Z8X Studio</h1>
 <p align="center">A native animation studio for R15 and R6 on Android.</p>
 <p align="center">
   <img alt="Android 8.0 or newer" src="https://img.shields.io/badge/Android-8.0%2B-42dcf5?style=flat-square">
@@ -7,33 +11,46 @@
   <img alt="R15 and R6" src="https://img.shields.io/badge/rigs-R15%20%2B%20R6-ffa34b?style=flat-square">
 </p>
 
-Pose a rig, preview the motion and export a script from your phone. Editing, autosave and all 14 starter animations work offline.
+Animate a matte-grey R15 or R6 mannequin on your phone. Edit poses by touch or watch the viewport and timeline update as an MCP client changes a clip. All 14 starter animations, local editing, autosave and export work offline.
 
-- **3D viewport** with orbit, pinch zoom, joint picking, loop playback and timeline scrubbing
-- **Precise editing** with joint limits, numeric angles, easing, markers, undo and redo
-- **Starter motion** for both rigs with walk, run, idle, aim idle, fire shot, reload magazine and equip weapon
-- **Portable projects** with editable JSON, Luau and ZIP exports and an optional on-device MCP server
-
-![Z8X rig previews showing an R6 walk, an R15 run and an R15 firing pose](docs/rigs.png)
+![Grey mannequins in the Z8X viewport, including a selected joint and onion skins](docs/rigs.png)
 
 ## Install and update
 
-Download **Z8X.apk** from the latest **Releases** page and open it on Android. For a development build, open **Actions → Build Z8X APK → a successful run → Artifacts → Z8X** and extract the APK.
+For a signed build, download **Z8X.apk** from the [latest release](https://github.com/z8xaua/Z8X-Studio/releases/latest) and open it on Android. For a development build or before the first release, open **Actions → Build Z8X APK → a successful run → Artifacts → Z8X** and extract the APK.
 
 Configured release builds check for updates once a day when you open Z8X. Use **Menu → Check for updates** at any time. Review the notes, tap **Download** and follow Android’s installation prompt. If prompted, enable **Allow from this source** for Z8X, then return to finish. Z8X checks the package, version, signing certificate and published checksum when available.
 
-## Create and export
+## Create and edit
 
-1. Choose **Menu → New animation**, select R15 or R6 and pick Blank or a preset. Tap the clip title to edit its name, priority and FPS.
-2. Drag to orbit, pinch to zoom and tap a joint. Scrub to a pose, then drag an axis or tap its degree value. Use **+ Key**, **Edit**, **Delete** and **Markers** to refine the timing. Amber ticks mark events.
-3. **Play** previews the clip. **Loop** toggles repeat playback. Z8X autosaves one private draft. **Save to library** keeps a named copy. Use **Export → Editable JSON** for a backup and **Menu → Open JSON** to reload it.
-4. For Rustudio, choose **Export → Luau script** or **ZIP with Luau script** and select a destination in Android’s file picker. Extract the ZIP if needed. Open the script, paste it into the Rustudio Command Bar in Edit mode and run it. Find the named `KeyframeSequence` in `ServerStorage` and use it with the matching rig.
+1. Choose **Menu → New animation**, pick **R15** or **R6**, then start blank or pick a preset. Both rigs have Walk, Run, Idle, Aim idle, Fire shot, Reload magazine and Equip weapon. Tap the title to change the name, priority or FPS.
+2. Tap **R15 ⇄** or **R6 ⇄** in the viewport to switch between separate autosaved drafts. The first switch opens the other rig’s walk preset. Each animation retains its own rig. R15 clips such as **Walk R15** and **BulletImpact_R15** keep their original 15 tracks and pivots. R6 clips use Torso, Head, Left Arm, Right Arm, Left Leg and Right Leg.
+3. Drag to orbit, pinch to zoom and tap a part to open **Joints**. Drag the X, Y or Z slider, or tap its value to enter degrees. Tap the active panel tab to collapse it and enlarge the viewport.
+4. Scrub or pinch the timeline to zoom around a key. Use **Keys** to add, edit or delete keyframes and set easing. **Markers** edits events at the cursor. Tap an amber flag or the marker count to jump to an event.
+5. Toggle **Onion skin** for the previous pose in cyan and the next in amber. Use **Pose → Copy Pose** and **Paste Pose** between frames or clips of the same rig. **Mirror Pose** swaps limbs and reflects the pose while retaining the destination’s timing, easing and markers.
+6. Tap **Play** to preview and **Loop** to repeat. Use **Menu → Save to library** to keep named copies. Back up a clip with **Export → Editable JSON** and restore it with **Menu → Open JSON**.
+
+## Avatar and prop previews
+
+**Menu → Load Roblox Avatar** looks up a username, applies body colors and shows previews for classic shirts and pants. The appearance follows you between rigs. Up to four appearances are cached on the device. Choose **Refresh saved appearance online** to fetch changes or **Grey dummy** to reset. When loading fails, Z8X uses a saved appearance when available and falls back to grey.
+
+Roblox thumbnails show clothing previews. To wrap classic clothing around the rig, choose a **585 × 559 PNG** template (up to 2 MiB per garment) or use an authorized Roblox Open Cloud key with asset delivery access. Z8X sends the key only to Roblox for that load and never stores it. You can also choose **Colors only**. Layered clothing, accessories and custom body meshes are outside this preview.
+
+**Menu → Attach Prop** opens an OBJ or self-contained, uncompressed GLB 2.0 mesh up to 8 MiB and 80,000 triangles. Switch between RightHand and LeftHand on R15 or the ends of Right Arm and Left Arm on R6. Adjust the offset in studs, rotation in degrees and size, then tap **Attach**. Use **Change** or **Detach** to replace or remove it. The most recent mesh and its size stay on the device. Clips carry the grip metadata. Static geometry and basic colors are supported, without texture maps or external material files.
+
+## Export to Rustudio or Roblox Studio
+
+Choose **Export → Luau script** or **ZIP with Luau script**. Extract the ZIP if needed, paste the script into the Command Bar in Edit mode and run it. The script creates a named `KeyframeSequence` in `ServerStorage`. Use it with the matching rig. Each pose uses the connected body part’s name and parent, with the corresponding Motor6D documented in the script. Export preserves key times, easing styles and directions, marker names and values, priority and looping. The avatar skin and prop mesh stay local.
 
 ## Local MCP server
 
 Open **Menu → MCP server → Enable server**. Allow notifications to keep the **Stop** action accessible. Point a same-device MCP client at `http://127.0.0.1:8765/mcp` using streamable HTTP. Use **Stop** in the notification or **Stop server** in Z8X when finished.
 
-The server starts off. While enabled, other apps on the device can read and change named library clips without a password. Your draft stays private. Use **Save to library** to share a copy and **Open from library** to load changes. **Connect to local server** also lets Z8X load or send a clip over HTTP.
+The server starts off. While enabled, other apps on the device can read and change named library clips without a password. Use **Save to library** to share a copy of your private draft. **Connect to local server** also lets Z8X load or send a clip over HTTP.
+
+Successful MCP creates, imports, preset generation and edits open the changed clip immediately, including its rig, timeline and markers. The **AI Activity Bar** reports the latest change. Hide it with **×** or show it again from **Menu → AI Activity Bar**. Live updates continue while it is hidden.
+
+**Undo** restores the previous editor draft. Use **Menu → Recover draft before MCP edits** to get back to the draft from before a series of changes. To replace the shared library version with a restored draft, use **Save to library** and confirm replacement.
 
 Discover the 19 tools with `tools/list`. They cover presets, sequences, keyframes, markers and export. The server accepts JSON POST requests up to 1 MiB. `export_luau` returns script text and `export_zip` returns a Base64 archive.
 

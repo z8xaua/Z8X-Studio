@@ -42,7 +42,7 @@ class ClipLibrary(private val directory: File) {
     }
 
     /** Keep a complete read-modify-write atomic, including validation and conflict checks. */
-    internal fun edit(name: String, change: (Clip?) -> Clip): Clip = synchronized(lock) {
+    internal fun edit(name: String, saved: (Clip) -> Unit = {}, change: (Clip?) -> Clip): Clip = synchronized(lock) {
         val destination = file(name)
         val clip = change(if (destination.exists()) load(name) else null)
         require(clip.name == name)
@@ -57,6 +57,9 @@ class ClipLibrary(private val directory: File) {
         } finally {
             temporary.delete()
         }
+        // Enqueue while still serialized so two HTTP workers cannot present edits out of order.
+        // An observer failure must never turn a successful atomic write into a failed tool call.
+        try { saved(clip) } catch (_: Exception) { }
         clip
     }
 }

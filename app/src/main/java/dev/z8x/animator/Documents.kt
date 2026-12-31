@@ -58,6 +58,9 @@ internal class Documents(private val activity: Activity, saved: Bundle?,
     }
     private val app = activity.applicationContext
     private val draft = AtomicFile(app.filesDir.resolve("draft.json"))
+    private var active: Clip? = null
+    private fun rigDraft(rig: String) = AtomicFile(app.filesDir.resolve("draft-$rig.json"))
+    private val checkpoint = AtomicFile(app.filesDir.resolve("before-mcp.json"))
     private var pending = saved?.getString("pendingExport")
     val library = ClipLibrary(app.filesDir.resolve("library"))
 
@@ -83,20 +86,49 @@ internal class Documents(private val activity: Activity, saved: Bundle?,
             Pair(result.getOrNull() ?: app.preset("R15", "walk"), result.isFailure)
         }) { (clip, failed) ->
             if (failed) notify("The draft could not be opened. Editing will replace it.")
+            active = clip
             success(clip)
         }
     }
 
+    // Keep draft.json as the launch document for existing installations. Only write
+    // the outgoing rig's separate snapshot when switching, including via MCP or undo.
     fun autosave(clip: Clip) {
+        active?.takeIf { it.rig != clip.rig }?.let { saveDraft(rigDraft(it.rig), it) }
+        active = clip
+        saveDraft(draft, clip)
+    }
+
+    fun otherRig(current: String, success: (Clip) -> Unit) {
+        val next = if (current == "R15") "R6" else "R15"
+        background({
+            val bytes = try { rigDraft(next).readFully() } catch (_: java.io.FileNotFoundException) { null }
+            if (bytes == null) app.preset(next, "walk")
+            else Clip.parse(JSONObject(String(bytes, Charsets.UTF_8))).also { require(it.rig == next) }
+        }, success)
+    }
+
+    fun checkpoint(clip: Clip) = saveDraft(checkpoint, clip)
+
+    fun recover(success: (Clip) -> Unit) {
+        background({
+            val bytes = try { checkpoint.readFully() } catch (_: java.io.FileNotFoundException) {
+                error("No previous MCP session to recover.")
+            }
+            Clip.parse(JSONObject(String(bytes, Charsets.UTF_8)))
+        }, success)
+    }
+
+    private fun saveDraft(target: AtomicFile, clip: Clip) {
         disk.execute {
             try {
                 val bytes = clip.toJson().toString().toByteArray()
-                val out = draft.startWrite()
+                val out = target.startWrite()
                 try {
                     out.write(bytes)
-                    draft.finishWrite(out)
+                    target.finishWrite(out)
                 } catch (e: Exception) {
-                    draft.failWrite(out)
+                    target.failWrite(out)
                     throw e
                 }
             } catch (e: Exception) {

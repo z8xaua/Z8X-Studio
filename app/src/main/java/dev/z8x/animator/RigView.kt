@@ -3,10 +3,12 @@ package dev.z8x.animator
 import android.content.Context
 import android.opengl.GLES20.*
 import android.opengl.GLSurfaceView
+import android.opengl.GLUtils
 import android.opengl.Matrix
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.ViewConfiguration
+import java.nio.ByteBuffer
 import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.egl.EGLDisplay
@@ -16,7 +18,13 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-private data class Frame(val rig: String, val poses: Map<String, Pose>, val selected: String?)
+private data class Frame(
+    val rig: String,
+    val poses: Map<String, Pose>,
+    val selected: String?,
+    val previous: Map<String, Pose>? = null,
+    val next: Map<String, Pose>? = null,
+)
 private data class Orbit(val yaw: Float = -.44f, val pitch: Float = .19f, val zoom: Float = 1f)
 
 /** Tap a visible part to select it, drag to orbit and pinch to dolly. */
@@ -44,8 +52,21 @@ class RigView(context: Context) : GLSurfaceView(context) {
         renderMode = RENDERMODE_WHEN_DIRTY
     }
 
-    fun display(rig: String, poses: Map<String, Pose>, selected: String?) {
-        scene.frame = Frame(rig, poses, selected)
+    fun display(
+        rig: String, poses: Map<String, Pose>, selected: String?,
+        previous: Map<String, Pose>? = null, next: Map<String, Pose>? = null,
+    ) {
+        scene.frame = Frame(rig, poses, selected, previous, next)
+        requestRender()
+    }
+
+    internal fun setAvatar(skin: AvatarSkin?) {
+        scene.avatar = skin
+        requestRender()
+    }
+
+    internal fun setProp(attachment: PropAttachment?) {
+        scene.attachment = attachment
         requestRender()
     }
 
@@ -128,6 +149,13 @@ private class RigConfig : GLSurfaceView.EGLConfigChooser {
 private class RigRenderer : GLSurfaceView.Renderer {
     @Volatile var frame = Frame("R15", emptyMap(), null)
     @Volatile var camera = Orbit()
+    @Volatile var avatar: AvatarSkin? = null
+    @Volatile var attachment: PropAttachment? = null
+    private val propWorld = FloatArray(16)
+    private val textures = IntArray(2)
+    private val transparent = ByteBuffer.allocateDirect(4)
+    private var uploaded: AvatarSkin? = null
+    private var validTextures = false
     private var width = 0
     private var height = 0
     private var rig: RigGeometry? = null
@@ -141,13 +169,47 @@ private class RigRenderer : GLSurfaceView.Renderer {
         rewind()
     }
     private lateinit var body: Program
+    private lateinit var ghost: Program
     private lateinit var floor: Program
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        body = Program(BODY_VERTEX, BODY_FRAGMENT, "vp", "eye", "world", "selected")
-        floor = Program(FLOOR_VERTEX, FLOOR_FRAGMENT, "inverseVP", "eye", "pixel", "leftFoot", "rightFoot")
+        body = Program(BODY_VERTEX, BODY_FRAGMENT, "vp", "eye", "world", "selected", "material", "shirt", "pants")
+        ghost = Program(GHOST_VERTEX, GHOST_FRAGMENT, "vp", "world", "tint")
+        floor = Program(FLOOR_VERTEX, FLOOR_FRAGMENT, "inverseVP", "eye", "pixel", "leftFoot", "rightFoot", "torso")
+        glGenTextures(2, textures, 0)
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
+        for (i in textures.indices) {
+            glActiveTexture(GL_TEXTURE0 + i)
+            glBindTexture(GL_TEXTURE_2D, textures[i])
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        }
+        upload(null)
         glClearColor(12 / 255f, 18 / 255f, 32 / 255f, 1f)
         glEnableVertexAttribArray(0)
+    }
+
+    // Both texture slots must be complete on ES 2, even when a clothing layer is absent.
+    // Reuse them across avatar changes, and re-upload after every context recreation.
+    private fun upload(skin: AvatarSkin?) {
+        uploaded = skin
+        validTextures = true
+        for (i in textures.indices) {
+            glActiveTexture(GL_TEXTURE0 + i)
+            val bitmap = if (i == 0) skin?.shirt else skin?.pants
+            if (bitmap != null) {
+                val ok = runCatching {
+                    GLUtils.texImage2D(GL_TEXTURE_2D, 0, bitmap, 0)
+                    glGetError() == GL_NO_ERROR
+                }.getOrDefault(false)
+                if (ok) continue
+                validTextures = false
+            }
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, transparent)
+        }
+        glActiveTexture(GL_TEXTURE0)
     }
 
     override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
@@ -160,14 +222,25 @@ private class RigRenderer : GLSurfaceView.Renderer {
         if (height == 0 || width == 0) return
         val state = frame
         val model = rig?.takeIf { it.rig == state.rig } ?: RigGeometry(state.rig).also { rig = it }
-        for (part in model.parts) part.pose(state.poses[part.name])
+        model.pose(state.poses)
+        val requested = avatar
+        if (requested !== uploaded) upload(requested)
+        val skin = if (validTextures) uploaded else null
         val orbit = camera
         val aspect = width.toFloat() / height
-        val distance = max(3.27f, 2.55f / aspect) / (.25f * orbit.zoom)
-        eye[0] = distance * cos(orbit.pitch) * sin(orbit.yaw)
-        eye[1] = 2.52f + distance * sin(orbit.pitch)
-        eye[2] = -distance * cos(orbit.pitch) * cos(orbit.yaw)
-        Matrix.setLookAtM(view, 0, eye[0], eye[1], eye[2], 0f, 2.52f, 0f, 0f, 1f, 0f)
+        // Keep a stable camera during small steps and idle breathing. Follow large
+        // translations and widen slightly on a fall so the head and feet stay in view.
+        val offset = state.poses[model.parts.first().name]?.position ?: Vec()
+        val down = ((-offset.y - .5f) / 1.1f).coerceIn(0f, 1f)
+        val follow = max(down, max(kotlin.math.abs(offset.x), kotlin.math.abs(offset.z)) - .5f).coerceAtMost(1f)
+        val cx = offset.x * follow
+        val cy = 2.50f + offset.y * max(down, (offset.y - .4f).coerceIn(0f, 1f))
+        val cz = offset.z * follow
+        val distance = max(3.13f, (2.48f + .80f * down) / aspect) / (.25f * orbit.zoom)
+        eye[0] = cx + distance * cos(orbit.pitch) * sin(orbit.yaw)
+        eye[1] = cy + distance * sin(orbit.pitch)
+        eye[2] = cz - distance * cos(orbit.pitch) * cos(orbit.yaw)
+        Matrix.setLookAtM(view, 0, eye[0], eye[1], eye[2], cx, cy, cz, 0f, 1f, 0f)
         // Scale the near plane with the dolly to preserve thin panel edges at 16-bit depth.
         Matrix.perspectiveM(projection, 0, 28.0725f, aspect, distance * .1f, distance + 40f)
         Matrix.multiplyMM(vp, 0, projection, 0, view, 0)
@@ -182,32 +255,99 @@ private class RigRenderer : GLSurfaceView.Renderer {
         glUniform1f(floor["pixel"], .5f / height)
         for (i in 0..1) {
             val foot = model.feet[i].world
-            val sole = if (state.rig == "R6") -2f else 0f
+            // R6 pivots sit on the outside of each hip. Center the shadow under the sole.
+            val dx = if (state.rig != "R6") 0f else if (i == 0) .5f else -.5f
+            val dy = if (state.rig == "R6") -2f else 0f
             glUniform3f(floor[if (i == 0) "leftFoot" else "rightFoot"],
-                foot[12] + sole * foot[4], foot[13] + sole * foot[5], foot[14] + sole * foot[6])
+                foot[12] + dx * foot[0] + dy * foot[4], foot[13] + dx * foot[1] + dy * foot[5],
+                foot[14] + dx * foot[2] + dy * foot[6])
         }
+        val torso = model.chest.world
+        glUniform3f(floor["torso"], torso[12], torso[13], torso[14])
         glVertexAttribPointer(0, 2, GL_FLOAT, false, 0, quad)
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
 
         glEnable(GL_DEPTH_TEST)
+        if (state.previous != null || state.next != null) {
+            glUseProgram(ghost.id)
+            glUniformMatrix4fv(ghost["vp"], 1, false, vp, 0)
+            state.previous?.let { silhouette(model, it, true) }
+            state.next?.let { silhouette(model, it, false) }
+            model.pose(state.poses) // Restore the active pose for drawing, attachments and picking.
+        }
         glUseProgram(body.id)
         glUniformMatrix4fv(body["vp"], 1, false, vp, 0)
         glUniform3fv(body["eye"], 1, eye, 0)
+        glUniform1i(body["shirt"], 0)
+        glUniform1i(body["pants"], 1)
         glEnableVertexAttribArray(1)
-        glEnableVertexAttribArray(2)
+        glEnableVertexAttribArray(3)
         for (part in model.parts) {
             glUniformMatrix4fv(body["world"], 1, false, part.world, 0)
             glUniform1f(body["selected"], if (part.name == state.selected) 1f else 0f)
+            val rgb = skin?.colors?.get(part.name) ?: 0xA9ADB2
+            glVertexAttrib3f(2, (rgb shr 16 and 255) / 255f, (rgb shr 8 and 255) / 255f, (rgb and 255) / 255f)
+            glUniform3f(body["material"], if (skin?.shirt != null && part.shirt) 1f else 0f,
+                if (skin?.pants != null && part.pants) 1f else 0f, if (part.head) 1f else 0f)
             val data = part.vertices
             data.position(0)
             glVertexAttribPointer(0, 3, GL_FLOAT, false, VERTEX_FLOATS * 4, data)
             data.position(3)
             glVertexAttribPointer(1, 3, GL_FLOAT, false, VERTEX_FLOATS * 4, data)
             data.position(6)
-            glVertexAttribPointer(2, 4, GL_FLOAT, false, VERTEX_FLOATS * 4, data)
+            glVertexAttribPointer(3, 2, GL_FLOAT, false, VERTEX_FLOATS * 4, data)
             glDrawArrays(GL_TRIANGLES, 0, data.capacity() / VERTEX_FLOATS)
         }
+        glDisableVertexAttribArray(3)
+        attachment?.let { drawProp(model, it) }
         glDisableVertexAttribArray(1)
+    }
+
+    private fun silhouette(model: RigGeometry, poses: Map<String, Pose>, previous: Boolean) {
+        model.pose(poses)
+        if (previous) glUniform4f(ghost["tint"], .23f, .80f, .93f, .22f)
+        else glUniform4f(ghost["tint"], .98f, .62f, .31f, .22f)
+        // Resolve the nearest surface first. Overlapping limbs then have the same
+        // translucency as the rest of the silhouette, even without a stencil buffer.
+        glColorMask(false, false, false, false)
+        drawSilhouette(model)
+        glColorMask(true, true, true, true)
+        glDepthFunc(GL_EQUAL)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        drawSilhouette(model)
+        glDisable(GL_BLEND)
+        glDepthFunc(GL_LESS)
+        glClear(GL_DEPTH_BUFFER_BIT)
+    }
+
+    private fun drawSilhouette(model: RigGeometry) {
+        for (part in model.parts) {
+            glUniformMatrix4fv(ghost["world"], 1, false, part.world, 0)
+            part.vertices.position(0)
+            glVertexAttribPointer(0, 3, GL_FLOAT, false, VERTEX_FLOATS * 4, part.vertices)
+            glDrawArrays(GL_TRIANGLES, 0, part.vertices.capacity() / VERTEX_FLOATS)
+        }
+    }
+
+    private fun drawProp(model: RigGeometry, item: PropAttachment) {
+        val grip = item.grip
+        val hand = grip.attachmentPart(model.rig)
+        model.parts.first { it.name == hand }.world.copyInto(propWorld)
+        val p = grip.previewOffset(model.rig)
+        Matrix.translateM(propWorld, 0, p.x, p.y, p.z)
+        propWorld.rotateXYZ(grip.rotation)
+        Matrix.scaleM(propWorld, 0, item.scale, item.scale, item.scale)
+        glUniformMatrix4fv(body["world"], 1, false, propWorld, 0)
+        glUniform1f(body["selected"], 0f)
+        glUniform3f(body["material"], 0f, 0f, 0f)
+        glEnableVertexAttribArray(2)
+        val data = item.mesh.vertices
+        for (attribute in 0..2) {
+            data.position(attribute * 3)
+            glVertexAttribPointer(attribute, 3, GL_FLOAT, false, 9 * 4, data)
+        }
+        glDrawArrays(GL_TRIANGLES, 0, data.capacity() / 9)
         glDisableVertexAttribArray(2)
     }
 
@@ -254,6 +394,7 @@ private class Program(vertex: String, fragment: String, vararg uniforms: String)
         glBindAttribLocation(id, 0, "position")
         glBindAttribLocation(id, 1, "normal")
         glBindAttribLocation(id, 2, "paint")
+        glBindAttribLocation(id, 3, "uv")
         glLinkProgram(id)
         glGetProgramiv(id, GL_LINK_STATUS, status, 0)
         check(status[0] != 0) { glGetProgramInfoLog(id) }
@@ -263,37 +404,68 @@ private class Program(vertex: String, fragment: String, vararg uniforms: String)
     operator fun get(uniform: String) = handles.getValue(uniform)
 }
 
-private const val BODY_VERTEX = """
+private const val GHOST_VERTEX = """
 attribute vec3 position;
-attribute vec3 normal;
-attribute vec4 paint;
+uniform mat4 vp, world;
+void main() { gl_Position = vp * world * vec4(position, 1.0); }
+"""
+
+private const val GHOST_FRAGMENT = """
+precision mediump float;
+uniform vec4 tint;
+void main() { gl_FragColor = tint; }
+"""
+
+private const val BODY_VERTEX = """
+attribute vec3 position, normal, paint;
+attribute vec2 uv;
 uniform mat4 vp, world;
 uniform vec3 eye;
-uniform float selected;
-varying mediump vec3 color;
+varying mediump vec2 tex;
+varying mediump vec3 base, shade, edge;
 void main() {
     vec4 p = world * vec4(position, 1.0);
     vec3 n = normalize(mat3(world) * normal);
     vec3 v = normalize(eye - p.xyz);
-    vec3 light = normalize(vec3(0.52, 0.88, -0.65));
-    float diffuse = max(0.0, dot(n, light));
+    float key = max(0.0, dot(n, normalize(vec3(0.54, 0.92, -0.70))));
     float rim = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 3.0);
-    float specular = pow(max(0.0, dot(n, normalize(light + v))), 25.0);
-    vec3 amber = vec3(1.0, 0.49, 0.11) * (0.64 + 0.54 * paint.r);
-    vec3 base = mix(paint.rgb, amber, selected);
-    vec3 shade = vec3(0.52, 0.59, 0.70) + 0.14 * n.y + vec3(0.53, 0.48, 0.40) * diffuse;
-    shade *= 0.75 + 0.25 * smoothstep(0.0, 0.52, p.y);
-    vec3 edge = mix(vec3(0.10, 0.23, 0.29), vec3(0.45, 0.24, 0.08), selected);
-    color = base * shade + rim * edge + 0.17 * specular;
-    color = mix(color, mix(paint.rgb, vec3(1.0, 0.92, 0.56), selected), paint.a);
+    shade = vec3(0.57, 0.60, 0.66) + 0.12 * n.y + vec3(0.55, 0.51, 0.45) * key;
+    shade *= 0.79 + 0.21 * smoothstep(0.0, 0.44, p.y);
+    edge = rim * vec3(0.09, 0.13, 0.17);
+    base = paint;
+    tex = uv;
     gl_Position = vp * p;
 }
 """
 
 private const val BODY_FRAGMENT = """
 precision mediump float;
-varying mediump vec3 color;
-void main() { gl_FragColor = vec4(color, 1.0); }
+uniform sampler2D shirt, pants;
+uniform vec3 material;
+uniform float selected;
+varying mediump vec2 tex;
+varying mediump vec3 base, shade, edge;
+void main() {
+    vec3 color = base;
+    // Android bitmaps have premultiplied alpha. Shirts layer over the pants waistband.
+    if (material.y > 0.5) {
+        vec4 fabric = texture2D(pants, tex);
+        color = fabric.rgb + (1.0 - fabric.a) * color;
+    }
+    if (material.x > 0.5) {
+        vec4 fabric = texture2D(shirt, tex);
+        color = fabric.rgb + (1.0 - fabric.a) * color;
+    }
+    if (material.z > 0.5) {
+        vec2 p = vec2(abs(tex.x), tex.y);
+        float eyes = length((p - vec2(0.154, 0.090)) * vec2(1.0, 0.48));
+        float smile = abs(length(p - vec2(0.0, 0.105)) - 0.31);
+        float ink = min(eyes - 0.027, max(smile - 0.016, p.y + 0.055));
+        color = mix(vec3(0.085), color, smoothstep(-0.008, 0.008, ink));
+    }
+    color = mix(color, vec3(1.0, 0.56, 0.19), selected * 0.56);
+    gl_FragColor = vec4(color * shade + edge, 1.0);
+}
 """
 
 private const val FLOOR_VERTEX = """
@@ -319,7 +491,7 @@ precision mediump float;
 varying mediump vec3 ray;
 varying mediump vec2 screen;
 uniform mediump vec3 eye;
-uniform vec3 leftFoot, rightFoot;
+uniform vec3 leftFoot, rightFoot, torso;
 uniform float pixel;
 float shadow(vec2 p, vec3 foot) {
     vec2 d = p - foot.xz;
@@ -339,6 +511,8 @@ void main() {
         vec2 center = p - 0.5 * (leftFoot.xz + rightFoot.xz);
         float shade = 0.5 * exp(-0.39 * dot(center, center));
         shade += 0.56 * (shadow(p, leftFoot) + shadow(p, rightFoot));
+        vec2 back = p - torso.xz;
+        shade += 0.72 * exp(-0.88 * dot(back, back) - 1.1 * max(0.0, torso.y - 0.5));
         c += fade * (vec3(0.022, 0.039, 0.051) + vec3(0.079, 0.124, 0.15) * lines);
         c *= 1.0 - fade * min(0.84, shade);
     }

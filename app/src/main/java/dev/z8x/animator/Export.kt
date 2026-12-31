@@ -7,9 +7,11 @@ import java.util.zip.ZipOutputStream
 /** A local Studio Command Bar script with the same part-local transforms as the bridge. */
 fun luau(clip: Clip): String = buildString {
     require(clip.frames.isNotEmpty()) { "Add a keyframe before exporting ${clip.name}." }
-    val hierarchy = parents(clip.rig)
+    val hierarchy = motors(clip.rig)
     val endFrame = ((microseconds(clip.duration) * clip.fps + 999_999L) / 1_000_000L).coerceAtLeast(1)
-    appendLine("-- Run in the Studio Command Bar in Edit mode.")
+    appendLine("-- Z8X  |  "+clip.rig+"  |  "+clip.frames.size+" keyframes")
+    appendLine("-- Run once in the Rustudio or Roblox Studio Command Bar in Edit mode.")
+    appendLine("-- The new KeyframeSequence is placed in ServerStorage.")
     appendLine("local sequence = Instance.new(\"KeyframeSequence\")")
     appendLine("sequence.Name = ${quote(clip.name)}")
     appendLine("sequence.Loop = ${clip.loop}")
@@ -18,7 +20,7 @@ fun luau(clip: Clip): String = buildString {
     appendLine("sequence:SetAttribute(\"EclipseTimelineEnd\", $endFrame)")
     appendLine("sequence:SetAttribute(\"EclipsePoseSpace\", \"Canonical\")")
     clip.prop?.let { prop ->
-        val part = prop.primaryHand + if (clip.rig == "R6") " Arm" else "Hand"
+        val part = prop.attachmentPart(clip.rig)
         val pos = prop.position.values()
         val rot = prop.rotation.values().joinToString { "math.rad($it)" }
         appendLine("sequence:SetAttribute(\"EclipsePropName\", ${quote(prop.name)})")
@@ -27,13 +29,17 @@ fun luau(clip: Clip): String = buildString {
         appendLine("sequence:SetAttribute(\"EclipsePropMaxGripDistance\", ${prop.maxGripDistance})")
         appendLine("sequence:SetAttribute(\"EclipsePropOffset\", CFrame.new(${pos.joinToString()}) * CFrame.Angles($rot))")
     }
+    appendLine()
+    appendLine("-- Pose (Part1) to parent (Part0), with the stock Motor6D name alongside.")
     appendLine("local parents = {")
-    for ((part, parent) in hierarchy) appendLine("    ${partKey(part)} = ${quote(parent)},")
+    for ((part, motor) in hierarchy) appendLine("    ${partKey(part)} = ${quote(motor.parent)}, -- ${motor.name}")
     appendLine("}")
+    appendLine("local jointOrder = {" + hierarchy.keys.joinToString { quote(it) } + "}")
     appendLine(if (clip.rig == "R6") R6_AXES else "local jointAxes = {}")
     appendLine(BUILDER)
+    appendLine("-- Keyframes in seconds. Easing applies to the outgoing pose.")
     for (key in clip.frames) {
-        val time = microseconds(key.time) / 1e6
+        val time = java.math.BigDecimal.valueOf(microseconds(key.time), 6).stripTrailingZeros().toPlainString()
         appendLine("addFrame($time, ${quote(key.name)}, ${quote(key.style)}, ${quote(key.direction)}, {")
         for (part in hierarchy.keys) {
             val pose = key.poses[part] ?: continue
@@ -41,8 +47,10 @@ fun luau(clip: Clip): String = buildString {
             if (pose.position != Vec()) values.addAll(pose.position.values())
             appendLine("    ${partKey(part)} = {${values.joinToString()}},")
         }
-        val markers = key.markers.joinToString { "{${quote(it.name)}, ${quote(it.value)}}" }
-        appendLine("}, {$markers})")
+        if (key.markers.isEmpty()) appendLine("})") else {
+            val markers = key.markers.joinToString { "{${quote(it.name)}, ${quote(it.value)}}" }
+            appendLine("}, {$markers})")
+        }
     }
     appendLine("sequence.Parent = game:GetService(\"ServerStorage\")")
     appendLine("return sequence")
@@ -119,8 +127,10 @@ local function addFrame(time, label, style, direction, joints, markers)
         built[part] = pose
         return pose
     end
-    for part in pairs(joints) do poseFor(part) end
-    for _, event in ipairs(markers) do
+    for _, part in ipairs(jointOrder) do
+        if joints[part] then poseFor(part) end
+    end
+    for _, event in ipairs(markers or {}) do
         local marker = Instance.new("KeyframeMarker")
         marker.Name = event[1]
         marker.Value = event[2]
